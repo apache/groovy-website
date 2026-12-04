@@ -1,12 +1,12 @@
 = Building AI Agents with Groovy&reg; and Spring AI Agent
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-12-04T22:00:00+00:00
-:keywords: groovy, spring ai, spring ai agent, agents, ai, llm, dsl, ollama, llmao, a2a, agent2agent, camel, whisky, human in the loop
+:keywords: groovy, spring ai, spring ai agent, agents, ai, llm, dsl, ollama, llmao, a2a, agent2agent, camel, whisky, human in the loop, streaming, async, await, virtual threads
 :description: Spring AI Agent from Groovy: the Java API as is, a prototype graph DSL, a local Ollama model, human-in-the-loop approval and A2A calls to Apache Camel.
 
 == Introduction
 
-> [blue]#Spring AI Agent is a new library for building AI agents as typed graphs, with support for Java and Kotlin. Groovy runs on the same JVM, so in this post we see how far Groovy gets with it: first using the Java API as is, then sketching what a Groovy DSL could look like, and finally getting two agents on different stacks to talk to each other.#
+> [blue]#Spring AI Agent is a new library for building AI agents as typed graphs, with support for Java and Kotlin. Groovy integrates natively with Java but also has excellent DSL capabilities. So, let's first use the Java API as is, then sketch what a Groovy DSL could look like to make the experience a little more Python friendy. Finally, we'll get two agents on different stacks to talk to each other.#
 
 image:img/groovy_spring_ai_agent.png["An agent graph with start, draft, review, soften and end nodes, next to the Groovy DSL code that wires it with the right-shift operator", width=800]
 
@@ -31,6 +31,7 @@ We'll look at:
 * a small prototype Groovy DSL for wiring graphs
 * a local model, via https://ollama.com/[Ollama], calling Groovy tools and returning a record
 * swapping in a hosted model from https://github.com/apache/tooling-llmao[llmao], the ASF LLM gateway
+* following a run's events as they stream, and asking several models at once with `async`/`await`
 * pausing a run for human approval and resuming it from a checkpoint
 * calling an https://camel.apache.org/[Apache Camel] route as a remote agent over A2A
 
@@ -408,6 +409,124 @@ We'll see a run using llmao when we combine agents later on.
 The same `openAiCompatible` method reaches any other service with an OpenAI-compatible API,
 including Ollama's own endpoint at `http://localhost:11434/v1`.
 
+== Following a run, and running several at once
+
+So far we've called `result`, which blocks until the agent has finished. Its sibling `run`
+returns straight away with an `AgentRun`, whose `events()` let us follow the run while it happens.
+The events arrive on a `Source`, a type from the Spring team's new stream-source library.
+There are no callbacks and no reactive operators: we read it with a loop, and each
+`receiveNext()` call blocks until there is something to read.
+
+Here is an agent that writes a tasting note, with a loop that prints the tool calls as
+they start and the answer as the model produces it:
+
+[source,groovy]
+----
+def agent = modelGraphAgent(WhiskyAgents.chatModel()) {
+    instructions '''You write a two-sentence tasting note for a whisky from the cellar.
+        Look up its profile with the tools first.'''
+    tools new Cellar()
+
+    start >> toolCallLoop() >> end
+}
+
+try (def run = agent.run('Write a tasting note for Highland Park.')) {
+    def events = run.events()
+    def thinking = 0
+    while (events.receiveNext()) {
+        def event = events.next()
+        switch (event) {
+            case ToolCallStartedEvent -> println "[calling ${event.name()} ${event.arguments()}]"
+            case ModelFrameEvent -> {
+                def frame = event.frame()
+                if (frame instanceof ReasoningDelta) thinking++
+                else if (frame instanceof TextDelta) {
+                    if (thinking) println "[$thinking reasoning frames]"
+                    thinking = 0
+                    print frame.text()
+                    System.out.flush()
+                }
+            }
+            default -> {}
+        }
+    }
+    println()
+}
+----
+
+Java's version of this loop uses a record pattern. In Groovy, a `switch` on the event's class does the job.
+The local model reasons before it answers, and that arrives as frames too, which we just count:
+
+----
+Using qwen3:8b via Ollama
+  [tool] profile(Highland Park)
+[calling profile {"distillery":"Highland Park"}]
+[calling distilleries {}]
+  [tool] distilleries()
+[calling profile {"distillery":"HighlandPark"}]
+  [tool] profile(HighlandPark)
+[886 reasoning frames]
+The HighlandPark whisky offers a balanced profile with moderate smoky, sweet, and fruity notes, reflecting its Islands region origin. Its gentle peat character intertwines with subtle caramel sweetness and a hint of dried fruit, creating a harmonious yet understated dram.
+----
+
+The model guessed at the name, was told there was no such distillery, listed the cellar and tried again.
+The last paragraph appeared a few words at a time. The events are an observation channel, read
+on a different thread from the one doing the work, which is why the tool's own `println` and our
+`[calling ...]` line can come out in either order.
+
+Blocking calls like these are cheap on virtual threads, and stream-source uses them when they
+are available, falling back to platform threads otherwise. Groovy's `async` and `await` work
+the same way, so the two sit together with no adapter code. Each `async` block below starts
+straight away, and inside it we make the ordinary blocking `result` call:
+
+[source,groovy]
+----
+def question = 'I like fruity whisky with no smoke at all. What should I try?'
+def advisors = WhiskyAgents.chatModels().collectEntries { name, model -> [name, WhiskyAgents.advisor(model)] }
+
+def (answers, nanos) = System.timed {
+    def tasks = advisors.collect { name, advisor ->
+        async { [name, advisor.result(question).output()] }
+    }
+    await Awaitable.all(*tasks)
+}
+
+answers.each { name, recommendation -> println "$name: $recommendation" }
+println "${advisors.size()} model(s) asked in parallel: ${nanos.intdiv(1_000_000)} ms"
+----
+
+`chatModels()` returns the local model, plus llmao when a key is set, so each model gets its own advisor.
+
+With both available, the two runs interleave:
+
+----
+Using qwen3:8b via Ollama
+Using gemma4-26b via llmao
+  [tool] distilleries()
+Served by gemma4-26b
+  [tool] profile(Laphroaig)
+  [tool] profile(Ardbeg)
+  [tool] profile(Macallan)
+  [tool] profile(Glenfiddich)
+  [tool] profile(Auchentoshan)
+  [tool] profile(HighlandPark)
+  [tool] distilleries()
+Served by qwen3:8b
+  [tool] profile(Macallan)
+  [tool] profile(Auchentoshan)
+  [tool] profile(Glenfiddich)
+Ollama: Recommendation[distillery=Glenfiddich, region=Speyside, reason=High fruity score (3) with no smoke (0), offering a balanced and smooth flavor profile]
+llmao: Recommendation[distillery=Glenfiddich, region=Speyside, reason=It has a high fruity score of 3 and a smoky score of 0, making it perfect for your preference.]
+2 model(s) asked in parallel: 36502 ms
+----
+
+The hosted model had profiled the whole cellar before the local one finished its first call.
+The two took different routes to the same whisky, and the total is about what the slower
+local model takes when run alone.
+
+Our examples run on Java 17, where both libraries use their platform-thread fallback.
+On Java 21 or later the same code runs on virtual threads.
+
 == Pausing for a human
 
 Recommending a whisky is harmless. Ordering six bottles of it is something we might want a person
@@ -608,8 +727,8 @@ A few things to be aware of if you try this yourself:
 * The agent modules run on JDK 17. Camel 4.24 needs JDK 21, so the Camel agent in the repo
   is a separate subproject with its own toolchain.
 * The first `@Grab` of the library downloads a fair number of jars. Later runs use the local cache.
-* The DSL in this post is a prototype. It has no support yet for parallel nodes with selection policies,
-  sessions or streaming, all of which the library offers through its Java and Kotlin APIs.
+* The DSL in this post is a prototype. It has no support yet for parallel nodes with selection policies
+  or sessions, both of which the library offers through its Java and Kotlin APIs.
 
 == Conclusion
 
