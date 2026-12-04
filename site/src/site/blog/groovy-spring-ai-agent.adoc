@@ -6,7 +6,7 @@ Paul King <paulk-asert|PMC_Member>
 
 == Introduction
 
-> [blue]#Spring AI Agent is a new library for building AI agents as typed graphs, with support for Java and Kotlin. Groovy integrates natively with Java but also has excellent DSL capabilities. So, let's first use the Java API as is, then sketch what a Groovy DSL could look like to make the experience a little more Python friendy. Finally, we'll get two agents on different stacks to talk to each other.#
+> [blue]#Spring AI Agent is a new library for building AI agents as typed graphs, with support for Java and Kotlin. Groovy integrates natively with Java but also has excellent DSL capabilities. So, let's first use the Java API as is, then sketch what a Groovy DSL could look like to make the experience a little more friendly to ML engineers who use Python. Finally, we'll get two agents on different stacks to talk to each other.#
 
 image:img/groovy_spring_ai_agent.png["An agent graph with start, draft, review, soften and end nodes, next to the Groovy DSL code that wires it with the right-shift operator", width=800]
 
