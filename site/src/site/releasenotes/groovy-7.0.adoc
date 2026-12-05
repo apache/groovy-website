@@ -32,7 +32,19 @@ See link:../wiki/GEP-19.html[GEP-19] for the proposed design.
 [[Groovy7.0-breaking]]
 == Breaking changes
 
-TBD
+* *groovy-jmx*: `GroovyMBean` now chooses among overloaded MBean operations
+with the same number of parameters as a dynamic Groovy call does, and coerces
+the arguments in the same way (for example a `GString` for a `String`
+parameter). Previously only the last such overload in `MBeanInfo` order could
+be called, so `redeploy(String)` and `redeploy(URI)` could not both be used.
+A call that no overload accepts now throws `MissingMethodException` on the
+client, and a call that several overloads match equally well, typically with
+a `null` argument, throws an "Ambiguous method overloading" error; before,
+both reached the server with the last signature. If some overloads have
+parameter types that cannot be loaded on the client, the last of those is
+still sent and the server decides. To call a particular signature, use
+`bean.server().invoke(bean.name(), operation, arguments, signature)`
+(https://issues.apache.org/jira/browse/GROOVY-2807[GROOVY-2807]).
 
 == Under exploration
 
