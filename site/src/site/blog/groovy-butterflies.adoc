@@ -8,7 +8,7 @@ Paul King <paulk-asert|PMC_Member>
 
 > [blue]#Diffusion models draw pictures by starting from pure noise and removing a little of it at a time. Justin McLean recently squeezed one onto a microcontroller. In this post we take his idea to the JVM: we read the training photos with Apache Parquet, train the same small network in Groovy on a laptop GPU with jitNN and TornadoVM, watch the butterflies form in a desktop app built with Groovy's new groovy-fx module, and finally build a native executable that still draws on the GPU.#
 
-image:img/groovy_butterflies_forming.png["Three rows of butterflies, each row showing the network's guess after each of ten steps: a blurry brown shape that sharpens into a detailed butterfly", width=800]
+image:img/groovy_butterflies_card.png["The groovy-fx app beside three rows of butterflies sharpening step by step from a blur, with 18 minutes to train, 38 ms per butterfly and a 1.1 second native image", width=800]
 
 Justin McLean's https://github.com/justinmclean/esp32-diffusion[esp32-diffusion] project
 runs a diffusion model, the same family of method as Stable Diffusion, on an M5Stack CoreS3.
@@ -72,9 +72,12 @@ static float[] sample(float[] noise, int steps, BiFunction<float[], Double, floa
 ----
 
 Here, `alphasBar(t)` is the cosine schedule: how much of the picture is left at time `t`.
-The `onStep` closure sees each step's guess. That's what the image at the top of this post shows:
-three butterflies, one per row, with the guess after each of the ten steps. The first guess is
-a blurry average butterfly; by the third or fourth step the network has settled on one.
+The `onStep` closure sees each step's guess. Here are three butterflies, one per row,
+with the guess after each of the ten steps:
+
+image:img/groovy_butterflies_forming.png["Three rows of butterflies, each row showing the network's guess after each of ten steps: a blurry brown shape that sharpens into a detailed butterfly", width=800]
+
+The first guess is a blurry average butterfly; by the third or fourth step the network has settled on one.
 
 The sampler is plain Groovy over `float[]` arrays. It works with any network that maps a noisy picture and
 a time to `v`, which lets us try two networks.
@@ -383,7 +386,7 @@ on the CoreS3 using 8-bit arithmetic (including drawing the screen there).
 
 image:img/groovy_butterflies_viewer.png["The groovy-fx app: a butterfly, an orange progress bar, a strip of ten step-by-step guesses, and controls for network, steps, pause and seed", width=400]
 
-The strip under the progress bar keeps each step's guess, as in the image at the top of this post.
+The strip under the progress bar keeps each step's guess, like the rows of guesses we saw earlier.
 With "Same seed" ticked, you can switch networks or step counts and compare them on the same noise.
 Justin found that 10 steps give butterflies you can't tell apart from 20; with 5 they're slightly softer.
 
