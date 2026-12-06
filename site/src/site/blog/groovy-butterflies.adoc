@@ -1,7 +1,6 @@
 = Butterflies from noise: a diffusion model in Groovy&reg;
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-12-06T22:00:00+00:00
-:draft: true
 :keywords: groovy, diffusion, ddim, unet, jitnn, tornadovm, gpu, metal, apple silicon, parquet, groovy-fx, javafx, graalvm, native image, leyden, deep learning, esp32
 :description: Train a diffusion model in Groovy on an Apple GPU with jitNN and TornadoVM, watch butterflies form in groovy-fx, then build a GPU-ready native image.
 
@@ -379,8 +378,8 @@ sample(gaussian(1, seed), n, { float[] x, Double t ->
 `butterfly` mirrors the left half into a 64&#215;64 JavaFX `WritableImage`.
 `Grad.inference` tells jitNN not to keep anything for training.
 The pause is there so you can watch: without it, the network takes about 38 ms
-for all 10 steps on the M4 Pro's GPU, against Justin's 3.2 seconds per butterfly
-on the CoreS3 (including drawing the screen there).
+for all 10 steps on the M4 Pro's GPU using float32, against Justin's 3.2 seconds per butterfly
+on the CoreS3 using 8-bit arithmetic (including drawing the screen there).
 
 image:img/groovy_butterflies_viewer.png["The groovy-fx app: a butterfly, an orange progress bar, a strip of ten step-by-step guesses, and controls for network, steps, pause and seed", width=400]
 
