@@ -157,7 +157,7 @@ but the options builder still loads a few Hadoop classes, and the default codec 
 Hadoop `Configuration` just to find the Snappy codec. So the class path has `hadoop-common` and
 `hadoop-mapreduce-client-core` on it, without any of their dependencies, and `SnappyCodecs` is
 25 lines of our own that decompress Snappy with snappy-java directly. The reader class is
-`@CompileStatic`, which keeps Groovy's runtime away from the Hadoop types in `parquet-java`'s signatures.
+`@CompileStatic`, which keeps Groovy's runtime away from the Hadoop types in `parquet-java`&#8217;s signatures.
 
 == The network in Groovy
 
