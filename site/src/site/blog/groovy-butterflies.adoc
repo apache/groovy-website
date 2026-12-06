@@ -248,7 +248,7 @@ class HalfUNet extends Module {
 }
 ----
 
-Default parameters, a `call` method (so a `Block` can be invoked as `b(h)`) and the `ch[0..<-1]`
+Default parameters, a `call` method (so a `Block` can be invoked as `b(h)`) and the `ch[0..\<-1]`
 range for "all but the last" keep it short. `child` registers a layer with the module, so its parameters are trained and saved.
 It is also why `conv3` uses `newConv` for the two halves of a split convolution:
 the `Sequential` registers those itself.
@@ -330,27 +330,27 @@ stages, layouts and controls from a nested DSL, in the style of `SwingBuilder`. 
 [source,groovy]
 ----
 def ui = SceneGraphBuilder.fxBuilder {
-    stage(id: 'window', title: 'Butterflies from noise', show: true, onCloseRequest: { System.exit(0) }) {
-        scene {
-            vbox(spacing: 10, padding: 16, alignment: 'CENTER', prefWidth: 400, style: '-fx-background-color: #1e1f24') {
-                label(id: 'caption', text: 'Loading...', textFill: 'white', font: 16)
-                imageView(id: 'view', fitWidth: 256, fitHeight: 256, smooth: true)
-                progressBar(id: 'progress', prefWidth: 256, progress: 0, style: '-fx-accent: #ffa500')
-                label(id: 'status', text: ' ', textFill: '#8c8e94')
-                hbox(id: 'strip', spacing: 3, alignment: 'CENTER', minHeight: 32)
-                gridPane(hgap: 10, vgap: 8, alignment: 'CENTER') {
-                    label('Network', row: 0, column: 0, textFill: 'white')
-                    choiceBox(id: 'network', items: networks.keySet().toList(), value: firstNetwork, row: 0, column: 1)
-                    label('Steps', row: 1, column: 0, textFill: 'white')
-                    choiceBox(id: 'steps', items: [5, 7, 10, 20], value: 10, row: 1, column: 1)
-                    label('Pause (ms)', row: 2, column: 0, textFill: 'white')
-                    slider(id: 'pause', min: 0, max: 400, value: 150, showTickLabels: true, majorTickUnit: 100, row: 2, column: 1)
-                    checkBox(id: 'sameSeed', text: 'Same seed', textFill: 'white', row: 3, column: 1)
-                }
-                button(id: 'again', text: 'Draw another', defaultButton: true)
-            }
+  stage(id: 'window', title: 'Butterflies from noise', show: true, onCloseRequest: { System.exit(0) }) {
+    scene {
+      vbox(spacing: 10, padding: 16, alignment: 'CENTER', prefWidth: 400, style: '-fx-background-color: #1e1f24') {
+        label(id: 'caption', text: 'Loading...', textFill: 'white', font: 16)
+        imageView(id: 'view', fitWidth: 256, fitHeight: 256, smooth: true)
+        progressBar(id: 'progress', prefWidth: 256, progress: 0, style: '-fx-accent: #ffa500')
+        label(id: 'status', text: ' ', textFill: '#8c8e94')
+        hbox(id: 'strip', spacing: 3, alignment: 'CENTER', minHeight: 32)
+        gridPane(hgap: 10, vgap: 8, alignment: 'CENTER') {
+          label('Network', row: 0, column: 0, textFill: 'white')
+          choiceBox(id: 'network', items: networks.keySet().toList(), value: firstNetwork, row: 0, column: 1)
+          label('Steps', row: 1, column: 0, textFill: 'white')
+          choiceBox(id: 'steps', items: [5, 7, 10, 20], value: 10, row: 1, column: 1)
+          label('Pause (ms)', row: 2, column: 0, textFill: 'white')
+          slider(id: 'pause', min: 0, max: 400, value: 150, showTickLabels: true, majorTickUnit: 100, row: 2, column: 1)
+          checkBox(id: 'sameSeed', text: 'Same seed', textFill: 'white', row: 3, column: 1)
         }
+        button(id: 'again', text: 'Draw another', defaultButton: true)
+      }
     }
+  }
 }
 ----
 
@@ -372,7 +372,7 @@ sample(gaussian(1, seed), n, { float[] x, Double t ->
         strip.children[step - 1].image = img
         progress.progress = step / n
     }
-    if (wait) Thread.sleep(wait)
+    if (wait) sleep(wait)
 }
 ----
 
