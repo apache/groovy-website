@@ -19,20 +19,584 @@ Some features described here as "incubating" may become stable before 7.0.0 fina
 
 == Highlights
 
-TBD
+Groovy 7 is in its alpha phase. The changes so far fall into a few themes: language features that keep Groovy in step with modern Java, first-party tooling so that editors and AI assistants understand Groovy code the way the compiler does, a static type checker that infers and accepts more, and new optional modules.
 
+*_New Language Features_*
+
+- <<null-coalescing,Null-coalescing operators>> `??` and `??=`, which supply a default only for `null`, not for every value Groovy truth treats as false.
+- <<pattern-matching,Structural pattern matching>> (incubating) in `switch` and `instanceof`: type, record, list and map patterns, with `when` guards and nesting.
+- <<module-declarations,Module declarations>>: Groovy compiles `module-info.groovy` (and `module-info.java`) into a standard `module-info.class`.
+- <<no-script,`@NoScript`>> (incubating) compiles a file of methods and declarations as a plain class instead of a script.
+
+*_<<language-tooling,Language tooling>>_*
+
+- `groovy-lsp`: a Language Server Protocol server built on the compiler of the release it ships with.
+- `groovy-mcp`: a Model Context Protocol server, so AI assistants can ask the compiler about Groovy code without running it.
+- The Groovy Console and `groovysh` use the same language engine for highlighting, diagnostics and completion.
+
+*_Static typing_*
+
+- <<inferred-return-types,Inferred return types>> for `def` methods that can't be overridden, so callers no longer need a cast.
+- <<sealed-exhaustive,Exhaustive switch expressions>> over native sealed hierarchies, without a `default`.
+- <<collection-conversions,Collection literals and casts>> to `SortedSet`, `Queue`, `Deque`, `SortedMap` and friends, dynamically and statically.
+- <<stc-functional,Better typing of closures and lambdas>> for extension methods, overloads and generic methods.
+
+*_New and improved modules_*
+
+- <<groovyfx,`groovy-fx`>> (incubating): a JavaFX builder DSL, bindable properties and extension methods.
+- <<ginq,GINQ>> works under `@CompileStatic`, gains a fluent query API, and an optional SQL backend (incubating) runs queries in the database.
+- <<contracts,`@Spec`>> (incubating) records an informal specification beside a method's contracts, and `@Pure` now applies to closure parameters and local variables.
+- <<jackson3,`groovy-yaml`, `groovy-toml` and `groovy-csv`>> now use Jackson 3.
+
+*_<<compiler,Compiler improvements>>_*
+
+- A faster parser front end, opt-in closure-to-interface conversion without proxies (helpful for GraalVM native images), and in-memory joint compilation for tools that embed Groovy.
+
+[[g7-new-modules]]
 == New Modules
 
-TBD
+Groovy 7 adds four optional modules (groupId `org.apache.groovy`). None of them is part of `groovy-all`, but all four ship in the binary distribution:
 
-== Additional switch destructuring (incubating)
+[cols="1,3", options="header"]
+|===
+| Module | Purpose
 
-See link:../wiki/GEP-19.html[GEP-19] for the proposed design.
+| `groovy-fx`
+| JavaFX builder DSL (`SceneGraphBuilder`), `@FXBindable` and JavaFX extension methods -- see <<groovyfx>>
+(link:https://issues.apache.org/jira/browse/GROOVY-11434[GROOVY-11434])
+
+| `groovy-ginq-sql`
+| SQL backend for GINQ: translates `GQ`/`GQL` queries to SQL at compile time -- see <<ginq-sql>>
+
+| `groovy-lsp`
+| Language Server Protocol server, also used in-process by the Groovy Console and `groovysh` -- see <<language-tooling>>
+(link:https://issues.apache.org/jira/browse/GROOVY-12411[GROOVY-12411])
+
+| `groovy-mcp`
+| Model Context Protocol server for AI assistants -- see <<language-tooling>>
+(link:https://issues.apache.org/jira/browse/GROOVY-12487[GROOVY-12487])
+|===
+
+The Groovy Console and `groovysh` now depend on `groovy-lsp` at run time, so installations using them also include LSP4J and Gson.
+
+[[null-coalescing]]
+== Null-coalescing Operators
+
+Groovy's Elvis operator `a ?: b` returns `b` whenever `a` is false by Groovy truth: `null`, but also `0`, `false`, an empty string or an empty collection. That's often what you want, but not when those values are legitimate. Many languages, including C#, JavaScript, PHP and Swift, offer an operator that falls back only for `null`, and Groovy 7 adds one: `a ?? b`
+(link:https://issues.apache.org/jira/browse/GROOVY-12442[GROOVY-12442]).
+The left operand is evaluated once, and the right operand only when the left is `null`.
+The companion `??=` assigns only when its target is `null`:
+
+[source,groovy]
+----
+def config = [retries: 0, name: '', timeout: null]
+assert (config.retries ?: 3) == 3      // Elvis: 0 is falsy
+assert (config.retries ?? 3) == 0      // null-coalescing: 0 is kept
+assert (config.timeout ?? 30) == 30
+
+def settings = [verbose: false, level: null]
+settings.verbose ??= true
+settings.level ??= 'INFO'
+assert settings == [verbose: false, level: 'INFO']
+----
+
+`??` has the same precedence as `?:` and is right-associative.
+See the operators section of the Groovy documentation for details.
+
+[[pattern-matching]]
+== Structural Pattern Matching (incubating)
+
+Java has been adding pattern matching step by step, with type patterns for `instanceof` (JEP 394), patterns in `switch` (JEP 441) and record patterns (JEP 440). Groovy 7 provides an initial implementation of
+link:../wiki/GEP-19.html[GEP-19], which brings these patterns to Groovy and adds list and map patterns that suit Groovy's collection literals
+(link:https://issues.apache.org/jira/browse/GROOVY-12641[GROOVY-12641]).
+A pattern tests the shape of a value and binds its parts to new variables:
+
+[source,groovy]
+----
+record Point(int x, int y) {}
+
+def describe(obj) {
+    switch (obj) {
+        case Point(int x, int y) when x == y      -> "diagonal at $x"
+        case Point(int x, _)                      -> "x is $x"
+        case [var first, var... middle, var last] -> "$first..$last with $middle between"
+        case [name: String n, age: Integer a]     -> "$n is $a"
+        default                                   -> 'something else'
+    }
+}
+
+assert describe(new Point(3, 3)) == 'diagonal at 3'
+assert describe(new Point(1, 2)) == 'x is 1'
+assert describe([5, 6, 7, 8]) == '5..8 with [6, 7] between'
+assert describe([name: 'Ada', age: 36]) == 'Ada is 36'
+assert describe(42) == 'something else'
+----
+
+* *Type patterns* `case T name ->`, optionally with a `when` guard.
+* *Record patterns* `case T(p1, p2) ->` work with Java and Groovy records, emulated records, and any class with a `toList()` method. Components can be type patterns, `var`/`def` bindings, nested patterns or `_` to discard.
+* *List patterns* `case [p1, p2, ...] ->` match a `List`, an array or an `Iterable`. Elements can be literals, patterns or bindings, with at most one rest binding (`var... rest` or a bare `...`) in any position.
+* *Map patterns* `case [key: p, ...] ->` match the named keys and ignore the rest, or collect them with `var... rest`.
+* Patterns nest freely, and a pattern never matches `null`.
+* Patterns are used with arrow-form (`->`) case labels, and can be mixed with Groovy's existing `isCase` labels in the same `switch`.
+* Under static type checking, a switch with pattern labels must be exhaustive, wrong record component counts are compile errors, patterns that can never match are reported, and dominated patterns produce a warning.
+
+`instanceof` accepts type and record patterns:
+
+[source,groovy]
+----
+def p = new Point(3, 4)
+assert p instanceof Point(var a, _) && a == 3
+----
+
+Three existing case-label forms change meaning; see <<Groovy7.0-breaking,Breaking changes>>.
+
+[[module-declarations]]
+== Module Declarations
+
+Groovy 6 added module imports (`import module java.sql`). Groovy 7 goes further: it compiles JPMS module declarations, written as `module-info.groovy` or as `module-info.java` compiled by Groovy (including under joint compilation), into a standard `module-info.class`
+(link:https://issues.apache.org/jira/browse/GROOVY-9273[GROOVY-9273]):
+
+[source,groovy]
+----
+module com.example.app {
+    requires java.logging;
+    exports com.example.app.api;
+    opens com.example.app.internal;
+    uses com.example.app.api.Greeter;
+    provides com.example.app.api.Greeter
+        with com.example.app.internal.DefaultGreeter;
+}
+----
+
+All the directives are supported (`requires [transitive] [static]`, `exports`/`opens` with optional `to`, `open module`, `uses`, `provides ... with`), as are module annotations. The directive keywords remain ordinary identifiers elsewhere.
+When compiling a named module, the compiler enforces strong encapsulation: code sees only public types in packages exported to it by the modules it reads.
+`groovyc` gains the matching options (`--module-path`/`-p`, `--upgrade-module-path`, `--module-version`, `--add-modules`, `--limit-modules`, `--add-reads` and `--add-exports`), which are also available on
+gapi:org.codehaus.groovy.control.CompilerConfiguration[CompilerConfiguration].
+
+Name resolution for `import module` now follows the Java rules (JLS 6.4.1 and JEP 511): single-type imports shadow star and module imports, star imports and `java.lang` shadow module imports, and two module imports exposing the same simple name are reported as ambiguous.
+
+[[no-script]]
+== `@NoScript` (incubating)
+
+A Groovy file containing only methods is compiled as a script: a class extending `Script`, with a `run()` method, a `main` method and a `Binding` constructor. That's rarely what's wanted for a file of helper methods. The new gapi:groovy.transform.NoScript[@NoScript] annotation compiles such a file as a plain class extending `Object`, with top-level declarations becoming fields
+(link:https://issues.apache.org/jira/browse/GROOVY-12791[GROOVY-12791]):
+
+[source,groovy]
+----
+@NoScript
+import groovy.transform.NoScript
+
+String greet(String name) { "Hello, $name" }
+----
+
+Placed in `Greeter.groovy`, this compiles to a class `Greeter` with a `greet` method and no `run` or `main` methods.
+`@NoScript` can annotate the package declaration, an import or a top-level declaration. Other annotations placed with it, such as `@CompileStatic`, move to the class. A file with statements other than declarations is a compile error.
+
+[[inferred-return-types]]
+== Inferred Return Types for Methods That Can't Be Overridden
+
+Under `@TypeChecked` and `@CompileStatic`, a call to a method declared with `def` has historically been typed `Object`, so using its result needed a cast or a declared return type. When no other implementation can run for the call, the type checker now uses the type the method body returns
+(link:https://issues.apache.org/jira/browse/GROOVY-12472[GROOVY-12472]).
+That covers `final` methods, methods of `final` classes (records included), and `private` and `static` methods called directly:
+
+[source,groovy]
+----
+@groovy.transform.CompileStatic
+class Greeter {
+    private def name() { 'groovy' }
+    static def twice(int i) { i * 2 }
+    def shout() { name().toUpperCase() + twice(21).intValue() }
+}
+assert new Greeter().shout() == 'GROOVY42'
+----
+
+For precompiled classes, the inferred type is stored in a `@TypeChecked.TypeCheckingInfo` annotation on the method
+(link:https://issues.apache.org/jira/browse/GROOVY-12445[GROOVY-12445],
+link:https://issues.apache.org/jira/browse/GROOVY-12446[GROOVY-12446]).
+The inferred type becomes part of the method's contract for statically compiled callers, so declare the return type of any method whose result type may change between versions. Overridable methods still use their declared return type.
+
+[[sealed-exhaustive]]
+== Exhaustive Switch Expressions over Sealed Types
+
+A switch expression must cover every possible input. Until now the type checker accepted that only with a `default` branch (or a complete set of enum constants). Like Java, it now also accepts a set of type labels that covers every permitted subclass of a native sealed type
+(link:https://issues.apache.org/jira/browse/GROOVY-12447[GROOVY-12447]):
+
+[source,groovy]
+----
+sealed interface Shape permits Circle, Square {}
+record Circle(double r) implements Shape {}
+record Square(double side) implements Shape {}
+
+@groovy.transform.TypeChecked
+double area(Shape s) {
+    switch (s) {
+        case Circle -> Math.PI * s.r() * s.r()
+        case Square -> s.side() * s.side()
+    }
+}
+assert area(new Square(2)) == 4
+----
+
+A label for an intermediate type covers its subtypes, and sealed types from class files work too. Emulated sealed types still need a `default`. Duplicate type labels are reported as errors.
+When compiled for a JDK 21 or later target, an exhaustive switch expression that meets an unknown subtype at run time (one added after the switch was compiled) throws `MatchException`, as `javac` does.
+
+[[collection-conversions]]
+== Collection Conversions
+
+Assigning or casting a list literal (or another collection, array, stream or map) to a collection type now uses one table of default implementations, both in dynamic code and under static compilation
+(link:https://issues.apache.org/jira/browse/GROOVY-12585[GROOVY-12585],
+link:https://issues.apache.org/jira/browse/GROOVY-12643[GROOVY-12643],
+link:https://issues.apache.org/jira/browse/GROOVY-12586[GROOVY-12586]):
+
+[cols="2,1", options="header"]
+|===
+| Target type | Implementation
+| `List`, `Collection`, `Iterable` | `ArrayList`
+| `Set` | `LinkedHashSet`
+| `SortedSet`, `NavigableSet` | `TreeSet`
+| `Queue`, `Deque` | `LinkedList`
+| `BlockingQueue` | `LinkedBlockingQueue`
+| `SortedMap`, `NavigableMap` | `TreeMap`
+| `ConcurrentMap` | `ConcurrentHashMap`
+|===
+
+Assignments that used to fail now work, and `as` returns a real collection instead of a proxy:
+
+[source,groovy]
+----
+SortedSet sortedSet = [3, 1, 2, 1]
+assert sortedSet instanceof TreeSet && sortedSet as List == [1, 2, 3]
+
+Deque deque = [3, null, 2]
+assert deque instanceof LinkedList && deque.peekLast() == 2
+
+SortedMap sortedMap = [b: 2, a: 1]
+assert sortedMap instanceof TreeMap && sortedMap.firstKey() == 'a'
+
+assert ([3, 1, 2, 1] as NavigableSet).size() == 3
+----
+
+A concrete collection class gets its elements copied in, so `Vector v = [5]` holds `5` rather than being an empty vector with capacity 5.
+Under static type checking, list and map literals can be assigned to these types, with their elements checked against the type arguments, and a literal returned from a method is checked as if it were assigned to the declared return type
+(link:https://issues.apache.org/jira/browse/GROOVY-12644[GROOVY-12644]):
+
+[source,groovy]
+----
+@groovy.transform.CompileStatic
+class Shelf {
+    SortedSet<String> titles() { ['Emma', 'Dracula', 'Beloved'] }
+}
+assert new Shelf().titles().first() == 'Beloved'
+----
+
+[[stc-functional]]
+== Static Typing of Closures and Lambdas
+
+The static type checker gets several improvements when closures, lambdas and method references meet functional interfaces and generics:
+
+* A closure or lambda passed to an extension method's functional parameter takes its parameter types from the receiver, so `numbers.collectParallel { it * 2 }` on a `List<Integer>` sees an `Integer`
+(link:https://issues.apache.org/jira/browse/GROOVY-12746[GROOVY-12746]).
+* When overloads take functional interfaces of different arity (such as `Consumer` and `Runnable`), a closure or lambda with declared parameters selects the overload it can be called as, under static typing and at run time
+(link:https://issues.apache.org/jira/browse/GROOVY-11010[GROOVY-11010],
+link:https://issues.apache.org/jira/browse/GROOVY-12759[GROOVY-12759]).
+* A generic method's type argument is inferred from the call's target type when a lambda argument needs it, so `Beh<String> b = Behaviors.setup(c -> new Bot(c))` style code needs no type witness
+(link:https://issues.apache.org/jira/browse/GROOVY-12727[GROOVY-12727]).
+* Values returned from a closure or lambda to a functional interface are checked like a method's `return`, so a widening primitive conversion such as `ToLongFunction<String> f = s -> s.length()` is accepted, as is an `int` constant that fits a `short`, `byte` or `char` return type
+(link:https://issues.apache.org/jira/browse/GROOVY-12616[GROOVY-12616],
+link:https://issues.apache.org/jira/browse/GROOVY-12617[GROOVY-12617],
+link:https://issues.apache.org/jira/browse/GROOVY-12620[GROOVY-12620],
+link:https://issues.apache.org/jira/browse/GROOVY-12623[GROOVY-12623]).
+* Overload selection for methods inherited through a generic interface or class uses the receiver's type arguments
+(link:https://issues.apache.org/jira/browse/GROOVY-12813[GROOVY-12813]).
+* A value written to a map with a known value type is converted to that type, so `"$name"` stored in a `Map<String, String>` is stored as a `String`
+(link:https://issues.apache.org/jira/browse/GROOVY-12535[GROOVY-12535]).
+
+Groovy 7 also fixes more than 150 bugs not fixed in Groovy 6, many of them long-standing and many in static type checking and static compilation, including the handling of `super`, traits and closures.
+
+[[language-tooling]]
+== Language Tooling
+
+Editors, IDEs and AI assistants are only as helpful as their understanding of the code. Groovy 7 adds first-party tooling built on the Groovy compiler itself, so diagnostics, types and completions match what the compiler of that release does.
+
+=== Language Server
+
+The new `groovy-lsp` module is a Language Server Protocol (3.18) server
+(link:https://issues.apache.org/jira/browse/GROOVY-12411[GROOVY-12411]).
+It compiles as far as semantic analysis without generating classes, adding a static type check for `@TypeChecked` and `@CompileStatic` code, and provides:
+
+* diagnostics, hover with Groovydoc, signature help and completion (including GDK extension methods, auto-imports and named arguments)
+* go to definition, type definition and implementation, find references, call and type hierarchies, and rename
+* code actions such as adding an import, organising imports, replacing `def` with the inferred type, and generating `@ToString`, `@EqualsAndHashCode` or `@TupleConstructor`
+* document and workspace symbols, formatting, folding, semantic tokens, inlay hints and code lenses
+* joint compilation of `.java` files on the source path
+
+It starts with the `groovylsp` command (stdio by default, or `--socket <port>`). It doesn't run Gradle or Maven builds: the class path is given in its settings.
+
+=== MCP Server
+
+The new `groovy-mcp` module is a Model Context Protocol server for AI assistants, built on the same engine
+(link:https://issues.apache.org/jira/browse/GROOVY-12487[GROOVY-12487]).
+It offers tools for diagnostics, describing a symbol, definitions, implementations, references, symbols, completions, signatures, tokens, formatting, organising imports and rename, plus resources listing Groovy's keywords and default imports.
+It never runs the code it's given: `@Grab` and `@ASTTest` are disabled, and edits are returned rather than written. Start it with `groovymcp`, optionally with `--root <dir>` to allow file paths under that directory and `--classpath <path>` for compilation.
+
+=== Groovy Console and groovysh
+
+The Groovy Console and `groovysh` now use the same language engine in-process
+(link:https://issues.apache.org/jira/browse/GROOVY-12448[GROOVY-12448]).
+The Console highlights code from the compiler's semantic tokens, compiles the buffer in the background to underline errors, and offers completion (`Alt+/` by default) that lists a receiver's methods, fields and properties with their types.
+In `groovysh`, Tab completion and syntax tail-tips consult the compiler for the current buffer, including GDK extension methods and earlier definitions
+(link:https://issues.apache.org/jira/browse/GROOVY-12785[GROOVY-12785],
+link:https://issues.apache.org/jira/browse/GROOVY-12786[GROOVY-12786]).
+
+[[groovyfx]]
+== GroovyFX Module (incubating)
+
+The original https://github.com/groovyfx-project/groovyfx[GroovyFX] project gave Groovy a concise way to build JavaFX applications. Groovy 7 includes a fresh implementation of its ideas in the new `groovy-fx` module
+(link:https://issues.apache.org/jira/browse/GROOVY-11434[GROOVY-11434]):
+
+* gapi:org.apache.groovy.groovyfx.SceneGraphBuilder[SceneGraphBuilder], a builder DSL for stages, scenes, layouts, controls, shapes and charts, in the style of `SwingBuilder`
+* `@FXBindable`, which turns Groovy properties into JavaFX properties
+* extension methods that let JavaFX observable values work with Groovy operators and closures
+
+[source,groovy]
+----
+import org.apache.groovy.groovyfx.GroovyFX
+
+GroovyFX.start {
+    stage(title: 'Hello GroovyFX', show: true) {
+        scene(width: 300, height: 120) {
+            vbox(spacing: 10, padding: 20) {
+                label('Welcome to GroovyFX')
+                button('Click me', onAction: { println 'clicked' })
+            }
+        }
+    }
+}
+----
+
+The module is compiled against JavaFX 21 and runs with later versions. JavaFX isn't bundled: use a JDK that includes it, or add the `org.openjfx` artifacts for your platform.
+The module declares the JavaFX classes it needs, so when JavaFX is missing its extension methods are skipped rather than breaking compilation. Any extension module can now do the same with the new `requiredClasses` key in its module descriptor
+(link:https://issues.apache.org/jira/browse/GROOVY-12683[GROOVY-12683]).
+
+[[ginq]]
+== GINQ Enhancements
+
+GINQ, Groovy's SQL-like query language for collections, gains static compilation support and a fluent API
+(link:https://issues.apache.org/jira/browse/GROOVY-12724[GROOVY-12724]).
+
+=== Static compilation
+
+`GQ`, `GQL` and `@GQ` queries now work inside `@CompileStatic` and `@TypeChecked` code:
+
+[source,groovy]
+----
+@groovy.transform.CompileStatic
+List<Integer> evensDoubled(List<Integer> numbers) {
+    GQ {
+        from n in numbers
+        where n % 2 == 0
+        select n * 2
+    }.toList()
+}
+assert evensDoubled([1, 2, 3, 4]) == [4, 8]
+----
+
+=== Fluent queries (incubating)
+
+gapi:groovy.ginq.Ginq[Ginq] provides the same operations as method calls, for queries built in code. Queries are deferred until a terminal operation such as `toList()`, and closure parameter types are inferred under static compilation:
+
+[source,groovy]
+----
+import groovy.ginq.Ginq
+
+List<Integer> doubled = Ginq.from([1, 2, 3, 4])
+        .where { it > 1 }
+        .orderByDescending { it }
+        .select { it * 2 }
+        .take(2)
+        .toList()
+assert doubled == [8, 6]
+----
+
+[[ginq-sql]]
+=== Running GINQ in the database (incubating)
+
+The new `groovy-ginq-sql` module is a SQL backend for GINQ (link:../wiki/GEP-26.html[GEP-26]). Queries are translated to SQL at compile time, with every literal and captured variable bound as a parameter:
+
+[source,groovy]
+----
+def result = GQL(provider: 'native-sql', dataSource: db) {
+    from e in 'employees'
+    join d in 'departments' on e.deptId == d.id
+    where e.salary > threshold
+    select e.name, d.name as deptName
+}
+----
+
+The `native-sql` provider supports ANSI SQL, H2, PostgreSQL, MySQL, MariaDB and SQLite dialects, and a `jooq-sql` provider uses https://www.jooq.org/[jOOQ] for its dialects. Window functions translate to SQL `OVER` clauses.
+By default, a construct that can't be translated is a compile error; with `mixedMode: true` the translatable part runs in the database and the rest in memory.
+
+[[contracts]]
+== Contracts and Purity
+
+=== `@Spec` (incubating)
+
+`groovy-contracts` lets a method state precise contracts with `@Requires` and `@Ensures`. Some requirements are easier to say in words, and an informal description is also a natural prompt for an AI assistant asked to write the code. The new gapi:groovy.contracts.Spec[@Spec] annotation records that description next to a method, a loop or a local variable declaration
+(link:https://issues.apache.org/jira/browse/GROOVY-12468[GROOVY-12468]).
+An annotated element with no code yet is an "unfilled hole": reaching it at run time throws an exception instead of silently returning `null`:
+
+[source,groovy]
+----
+import groovy.contracts.Requires
+import groovy.contracts.Spec
+import java.time.LocalDate
+
+class Dates {
+    @Spec('''
+        Parse an ISO-8601 calendar date (yyyy-MM-dd).
+        Reject dates that do not exist, such as 2026-02-31.
+    ''')
+    @Requires({ text != null })
+    static LocalDate parse(String text) { }
+}
+
+try {
+    Dates.parse('2026-02-28')
+    assert false
+} catch (UnsupportedOperationException e) {
+    assert e.message == 'unfilled @Spec: Dates.parse'
+}
+----
+
+The compiler never generates code from the text.
+
+=== `@Pure` closure parameters and local variables
+
+Groovy 6 introduced `PurityChecker` to verify `@Pure` methods. gapi:groovy.transform.Pure[@Pure] can now also annotate parameters and local variables
+(link:https://issues.apache.org/jira/browse/GROOVY-12460[GROOVY-12460]).
+A pure method can then call a closure it's given, and the checker makes sure only pure closures, pure method references and other `@Pure` variables are passed in:
+
+[source,groovy]
+----
+import groovy.transform.Pure
+import groovy.transform.TypeChecked
+
+@TypeChecked(extensions = 'groovy.typecheckers.PurityChecker')
+class Pipeline {
+    @Pure
+    static int applyTwice(@Pure Closure<Integer> f, int x) { f(f(x)) }
+
+    static int demo() {
+        @Pure Closure<Integer> inc = { int v -> v + 1 }
+        applyTwice(inc, 3) + applyTwice({ int v -> v * 2 }, 3)
+    }
+}
+assert Pipeline.demo() == 5 + 12
+----
+
+Passing a closure held in a variable that isn't declared `@Pure` is reported: `@Pure violation: 'g' passed to @Pure parameter 'f' is not declared @Pure`.
+Closure-taking GDK and stream methods such as `collect`, `findAll`, `inject` and `map` count as pure when their arguments are pure.
+
+[[jackson3]]
+== Jackson 3 for YAML, TOML and CSV
+
+`groovy-yaml`, `groovy-toml` and `groovy-csv` now read and write with Jackson 3 instead of Jackson 2
+(link:https://issues.apache.org/jira/browse/GROOVY-12433[GROOVY-12433]).
+No Jackson types appear in their APIs, so calling code compiles unchanged, but some parsing behaviour differs; see <<Groovy7.0-breaking,Breaking changes>>.
+
+[[compiler]]
+== Compiler Improvements
+
+* *A faster parser.* The grammar and the code that builds the AST were reworked for speed, producing identical token streams and ASTs
+(link:https://issues.apache.org/jira/browse/GROOVY-12842[GROOVY-12842]).
+The issue reports, for example, parsing a 1.6 MB corpus of real-world files 5.3 times faster, and DSL command chains with named arguments far faster.
+* *Closures as functional interfaces without proxies* (incubating, opt-in). With `-Dgroovy.target.closure.sam=true`, statically compiled closures passed to a functional interface get a small generated adapter instead of a runtime `java.lang.reflect.Proxy`. Calls are more direct, and GraalVM native images no longer need proxy registrations for those interfaces
+(link:https://issues.apache.org/jira/browse/GROOVY-12492[GROOVY-12492]).
+* *Open closures* (experimental, opt-in). Continuing link:../wiki/GEP-27.html[GEP-27], `-Dgroovy.closure.open=true` lets dynamically compiled closures that use free names share a packed implementation, resolving those names through a resolver instead of a generated class per closure
+(link:https://issues.apache.org/jira/browse/GROOVY-12749[GROOVY-12749]).
+* *In-memory joint compilation.* Tools that embed the compiler can keep the class files javac produces in memory, alongside the existing in-memory stubs, so a joint Groovy and Java compilation needs no output directories
+(link:https://issues.apache.org/jira/browse/GROOVY-12711[GROOVY-12711],
+link:https://issues.apache.org/jira/browse/GROOVY-12751[GROOVY-12751]):
++
+[source,groovy]
+----
+import org.codehaus.groovy.control.CompilerConfiguration
+
+def config = new CompilerConfiguration()
+config.jointCompilationOptions = [memStub: true, memClassOutput: true]
+assert config.memClassOutput
+----
 
 [[Groovy7.0-breaking]]
 == Breaking changes
 
-TBD
+The changes below can affect existing code. The
+https://github.com/apache/groovy/blob/master/COMPATIBILITY.md[COMPATIBILITY.md] file in the Groovy repository describes each one in more detail, with migration advice.
+
+*Language and runtime*
+
+* Converting a collection to a collection type uses the defaults described in <<collection-conversions>>. `as NavigableSet`, `as Deque`, `as SortedMap` and similar now return a copy rather than a proxy that sees later changes to the original, `anArray as Set` keeps the element order, and a one-element list assigned to `Vector`, `PriorityQueue` or `ArrayDeque` holds that element instead of setting the capacity; use `new ArrayDeque(16)` for a capacity
+(link:https://issues.apache.org/jira/browse/GROOVY-12585[GROOVY-12585],
+link:https://issues.apache.org/jira/browse/GROOVY-12586[GROOVY-12586],
+link:https://issues.apache.org/jira/browse/GROOVY-12643[GROOVY-12643]).
+* `==` and `!=` compare a `Number` that isn't `Comparable` numerically, as `<=>` already did. `new AtomicInteger(1) == 1` is now `true`, as is `==` between two `AtomicInteger` instances holding the same value; use `is()` to compare identity
+(link:https://issues.apache.org/jira/browse/GROOVY-12699[GROOVY-12699]).
+* Star imports, module imports and Groovy's default imports only resolve types that are accessible. For example, `import java.util.*` no longer resolves the package-private `java.util.TimSort`, which previously failed at run time; a single-type import still works
+(link:https://issues.apache.org/jira/browse/GROOVY-11916[GROOVY-11916]).
+* With pattern matching, three arrow-form case labels change meaning: `case Foo() ->` is a record pattern rather than a call to a method named `Foo`, `case []` and `case [:]` match an empty list or map (they previously matched nothing), and `_` inside a list or map label is a wildcard. For AST transform authors, `instanceof T name` is now represented by a `PatternExpression`
+(link:https://issues.apache.org/jira/browse/GROOVY-12641[GROOVY-12641]).
+* When compiled for a JDK 21 or later target, an exhaustive switch expression that meets an unknown enum constant or sealed subtype at run time throws `MatchException`, as `javac` does, instead of `IncompatibleClassChangeError`.
+
+*Static type checking and compilation*
+
+* Inferred return types of methods that can't be overridden can change which overload a statically compiled call selects, for example `pick(String)` instead of `pick(Object)` for `pick(name())`
+(link:https://issues.apache.org/jira/browse/GROOVY-12472[GROOVY-12472]).
+* A value written to a map with a known value type is converted to that type. Code that read the value back expecting the original type, such as a `GString`, must adjust, or opt out with `CompilerConfiguration.setClassTagPreemptionDisabled(true)` or `-Dgroovy.classtag.preemption.disable=true`
+(link:https://issues.apache.org/jira/browse/GROOVY-12535[GROOVY-12535]).
+* Values returned to a functional interface are checked like a method's `return`, so some method pointers and references that narrow a primitive result, such as a `long`-returning method used as an `IntSupplier`, are now compile errors
+(link:https://issues.apache.org/jira/browse/GROOVY-12616[GROOVY-12616],
+link:https://issues.apache.org/jira/browse/GROOVY-12617[GROOVY-12617],
+link:https://issues.apache.org/jira/browse/GROOVY-12623[GROOVY-12623]).
+* Closure parameters for an extension method's functional parameter are typed from the receiver, so a closure body that is invalid for the element type is now reported, and assigning a value of another type to a closure or lambda parameter typed from a functional interface is an error
+(link:https://issues.apache.org/jira/browse/GROOVY-12746[GROOVY-12746],
+link:https://issues.apache.org/jira/browse/GROOVY-12747[GROOVY-12747]).
+* A closure or lambda argument selects a functional-interface overload it can actually be called as, which can change the overload chosen
+(link:https://issues.apache.org/jira/browse/GROOVY-11010[GROOVY-11010],
+link:https://issues.apache.org/jira/browse/GROOVY-12759[GROOVY-12759]).
+* An `instanceof` check narrows a variable's type only where the check guards the code
+(link:https://issues.apache.org/jira/browse/GROOVY-12562[GROOVY-12562]),
+a wildcard argument is checked against every bound of a type parameter
+(link:https://issues.apache.org/jira/browse/GROOVY-12754[GROOVY-12754]),
+and a `final` field declared with `def` is read with the type of its value
+(link:https://issues.apache.org/jira/browse/GROOVY-12315[GROOVY-12315]).
+* A property's own accessor is chosen over an interface's abstract accessor
+(link:https://issues.apache.org/jira/browse/GROOVY-12552[GROOVY-12552]).
+
+*Closures, traits and `super`*
+
+* A declared trait property used in a closure is read and written through its accessor, following the closure's delegate and resolve strategy
+(link:https://issues.apache.org/jira/browse/GROOVY-12598[GROOVY-12598]).
+* A closure skips a `null` owner or delegate when resolving a property
+(link:https://issues.apache.org/jira/browse/GROOVY-12671[GROOVY-12671]),
+and a closure's metaclass no longer exposes the private fields of `groovy.lang.Closure`
+(link:https://issues.apache.org/jira/browse/GROOVY-12675[GROOVY-12675],
+link:https://issues.apache.org/jira/browse/GROOVY-12680[GROOVY-12680]).
+* `super` reaches a static member of the superclass that the class hides
+(link:https://issues.apache.org/jira/browse/GROOVY-12519[GROOVY-12519]),
+and `N.super.name` and `Outer.super.name` reach the member of the superclass
+(link:https://issues.apache.org/jira/browse/GROOVY-12514[GROOVY-12514],
+link:https://issues.apache.org/jira/browse/GROOVY-12517[GROOVY-12517]).
+
+*Modules*
+
+* `groovy-yaml`, `groovy-toml` and `groovy-csv` use Jackson 3
+(link:https://issues.apache.org/jira/browse/GROOVY-12433[GROOVY-12433]):
+** Unquoted YAML values are typed by the JSON schema: `yes`, `no`, `on`, `off`, `True`, `NULL`, `~`, `0x1F` and `1_000` now arrive as strings, so `enabled: off` read with `YamlSlurper` is truthy. Quote values whose type matters.
+** Jackson 2 databind annotations (`com.fasterxml.jackson.databind.annotation`) are ignored; use their `tools.jackson.databind.annotation` equivalents. The `com.fasterxml.jackson.annotation` annotations such as `@JsonProperty` still work.
+** Jackson 2 `jackson-databind` and SnakeYAML no longer arrive transitively; declare them if you use them directly.
+** YAML and TOML input nested deeper than 500 levels is rejected (previously 1000).
+* For tools that embed the Groovy Console, `SmartDocumentFilter.getLatestTokenList()` returns delimiter spans rather than ANTLR tokens. `ImportCustomizer` reports star imports without a trailing dot. `groovysh` no longer brings `groovy-console` with it, so `/console` needs that module available
+(link:https://issues.apache.org/jira/browse/GROOVY-12448[GROOVY-12448]).
 
 == Under exploration
 
