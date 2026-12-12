@@ -1,20 +1,20 @@
 = Running Groovy on the GPU with TornadoVM
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-10-28T08:00:00+00:00
+:updated: 2026-12-12T08:00:00+00:00
 :keywords: groovy, tornadovm, gpu, metal, opencl, cuda, apple silicon, intel arc, kernelcontext, ast transformation, mandelbrot
-:description: TornadoVM compiles Java bytecode to GPU kernels. We get Groovy code running on an Apple GPU with it today, and look at what upcoming Groovy fixes add.
+:description: TornadoVM compiles Java bytecode to GPU kernels. We use it to run Groovy code on Apple, NVIDIA and Intel GPUs, with help from a small AST transformation.
 
 == Introduction
 
-> [blue]#TornadoVM compiles Java bytecode into GPU kernels. Its documentation talks about Java, but bytecode is bytecode. In this post we get Groovy code running on the GPU of an Apple M4 Pro, see which Groovy-isms get in the way and how to work around them, and look at what three upcoming Groovy fixes add.#
+> [blue]#TornadoVM compiles Java bytecode into GPU kernels. Its documentation talks about Java, but bytecode is bytecode. In this post we get Groovy code running on Apple, NVIDIA and Intel GPUs, and see which Groovy-isms get in the way and how to work around them.#
 
 image:img/groovy_tornadovm.png["Groovy code compiled to GPU kernels by TornadoVM", width=800]
 
 https://www.tornadovm.org[TornadoVM] JIT-compiles JVM bytecode
 into OpenCL, CUDA and Apple Metal kernels
 and runs them on GPUs and other accelerators.
-Its 8.0.0 release replaced the Graal-based compiler it used to build on with
-its own bytecode-to-kernel compiler, called TC, and moved the project to
+It has its own bytecode-to-kernel compiler, called TC, and is available under
 the Apache License 2.0.
 
 TornadoVM's FAQ says it "primarily supports Java" and that it
@@ -34,9 +34,9 @@ companion repo.
 == Setup
 
 TornadoVM's runtime is distributed as an SDK with native drivers for each platform.
-We used the `jdk21` Metal and OpenCL SDKs for macOS from the
-https://github.com/beehive-lab/TornadoVM/releases/tag/v8.0.0[8.0.0 release]
-with JDK 21. Both find the GPU:
+We used Groovy 6.0.1 and JDK 21, with the `jdk21` Metal and OpenCL SDKs for macOS from the
+https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.0[TornadoVM 8.3.0 release].
+Both SDKs find the GPU:
 
 ----
 $ tornado --devices
@@ -60,8 +60,8 @@ the Groovy jar with `--classpath`. The companion repo wraps this in Gradle tasks
 TornadoVM offers two ways to write a kernel. The _loop parallel API_ marks loops with
 `@Parallel` and lets TornadoVM work out how to spread them across GPU threads.
 The _KernelContext API_ is closer to CUDA or OpenCL: the kernel body runs once per GPU thread,
-and asks the context for its thread index. We'll start with `KernelContext`, for reasons
-we'll come to later.
+and asks the context for its thread index. We'll start with `KernelContext`,
+and come back to `@Parallel` later.
 
 Here is a vector add:
 
@@ -99,7 +99,7 @@ The kernel is the `vectorAdd` method. A `TaskGraph` says which data moves to the
 device, which kernel runs, and what comes back; a `GridScheduler` launches
 one GPU thread per element. `FloatArray` is TornadoVM's off-heap array type.
 
-It works, first time, with Groovy 6.0.0:
+It works, first time:
 
 ----
 c[0..3] = [0.7822289, 0.7311627, 1.250793, 0.984789], mismatches = 0
@@ -261,10 +261,10 @@ includes compiling the kernel. Times are from three runs of each:
 [cols="3,2",options="header"]
 |===
 | Run | Time per image
-| GPU, Metal | 11–17 ms
-| GPU, OpenCL | 11–13 ms
-| CPU, parallel stream, 12 cores | 2.4–2.9 s
-| CPU, single thread | about 18.5 s
+| GPU, Metal | 12–18 ms
+| GPU, OpenCL | about 16 ms
+| CPU, parallel stream, 12 cores | 2.3–2.4 s
+| CPU, single thread | about 18 s
 |===
 
 image:img/tornadovm_mandelbrot.png["Mandelbrot set rendered by a Groovy kernel on the GPU", width=640]
@@ -300,16 +300,16 @@ extern "C" __global__ void VectorAdd_vectorAdd(... unsigned char *a, unsigned ch
 }
 ----
 
-The Mandelbrot image took 16.8 ms on the T4, from a single run of the notebook.
+The Mandelbrot image took 16.4 ms and 19.7 ms on the T4, in two runs of the notebook.
 (Colab runtimes have only two CPU cores, so the CPU timings there aren't a useful comparison.)
-This time 0.28% of the pixels differed from the CPU result, and the total iteration count differs
+Both times 0.28% of the pixels differed from the CPU result, and the total iteration count differs
 slightly from the Apple GPU's. That fits the explanation above: each GPU compiler makes its own
 floating-point choices, and the chaotic boundary of the set magnifies them.
 
 === On an Intel GPU
 
 We also tried a Windows 11 laptop with an Intel Core Ultra X7 358H, which has an integrated
-Intel Arc B390 GPU. TornadoVM's 8.0.0 release has OpenCL and CUDA SDKs for Windows, and the
+Intel Arc B390 GPU. TornadoVM has OpenCL and CUDA SDKs for Windows, and the
 `jdk21` OpenCL one finds the GPU through Intel's OpenCL driver:
 
 ----
@@ -327,19 +327,18 @@ Driver: OpenCL
 		Device OpenCL C version: OpenCL C 1.2
 ----
 
-The only change needed was in the companion repo's build, which now runs the launcher as
-`tornado.exe` on Windows. The Groovy code ran unchanged. The vector add gave the same results as on the Mac,
+The companion repo's build runs the launcher as `tornado.exe` on Windows, but the Groovy code ran unchanged. The vector add gave the same results as on the Mac,
 and the Mandelbrot timings were:
 
 [cols="3,2",options="header"]
 |===
 | Run | Time per image
-| GPU, OpenCL | 8.8–9.2 ms
-| CPU, parallel stream, 16 cores | 2.2–2.5 s
-| CPU, single thread | 29–34 s
+| GPU, OpenCL | about 9 ms
+| CPU, parallel stream, 16 cores | 2.1–2.7 s
+| CPU, single thread | 30–34 s
 |===
 
-So this integrated GPU is a little faster than the M4 Pro's GPU on this kernel, and
+So this integrated GPU is faster than the M4 Pro's GPU on this kernel, and
 more than 200 times faster than all 16 CPU cores. As before, treat these numbers as indicative.
 The GPU image differs from the CPU one in 0.28% of its pixels, much as it did on the T4.
 
@@ -355,11 +354,13 @@ generated OpenCL code that really is double precision:
   cx = -2.0 + (double) px * 3.0 / 3840.0;
 ----
 
-It ran, at about 85 ms per image, nearly ten times slower than the `float` version.
+It ran, at 84–85 ms per image, nearly ten times slower than the `float` version.
+The T4 accepts it too, and the gap there was similar: 175.5 ms, against 16.4 ms for `float` in the same notebook run.
+This version is `MandelbrotDouble` in the companion repo.
 So even where double precision is available, the float semantics `@GpuKernel` gives us
 are worth having.
 
-== Coming soon: `@Parallel` loops
+== `@Parallel` loops
 
 TornadoVM's other API is arguably the more natural one for Java and Groovy developers. You write
 ordinary loops and mark the loop variables that can be spread over GPU threads with `@Parallel`:
@@ -379,25 +380,18 @@ static void mandel(IntArray out, int w, int h) {
 }
 ----
 
-With Groovy 6.0.0, this fails to compile at all, and trying to make it work turned up three
-Groovy issues:
+This needs Groovy 6.0.1 or later, which includes three fixes that make it possible
+(link:https://issues.apache.org/jira/browse/GROOVY-12540[GROOVY-12540],
+link:https://issues.apache.org/jira/browse/GROOVY-12541[GROOVY-12541] and
+link:https://issues.apache.org/jira/browse/GROOVY-12542[GROOVY-12542]).
+TornadoVM needs to find the `@Parallel` annotations in the class file, and only recognises a `@Parallel` loop
+if its bytecode has the same shape that javac would give it.
 
-* link:https://issues.apache.org/jira/browse/GROOVY-12540[GROOVY-12540]:
-  a `TYPE_USE` annotation, like `@Parallel`, on a local variable of primitive type crashes the
-  compiler (`Adding type annotation @Parallel to non-redirect node: java.lang.Integer`).
-* link:https://issues.apache.org/jira/browse/GROOVY-12541[GROOVY-12541]:
-  with `@CompileStatic`, type annotations on local variables are silently left out of the class file,
-  so TornadoVM would never see `@Parallel` anyway.
-* link:https://issues.apache.org/jira/browse/GROOVY-12542[GROOVY-12542]:
-  a comparison used as a loop condition, like `py < h`, is compiled to a `0`/`1` value that is then
-  tested, where javac jumps on the comparison directly. TornadoVM's compiler only recognises a
-  `@Parallel` loop, and works out its bounds, when the loop has javac's shape. Otherwise it reports
-  `TC-E3103 the bounds of the @Parallel loops are not compile-time constants`.
+The `@Parallel` versions of both examples run on Metal, OpenCL and CUDA, and give the same results as
+the `KernelContext` versions. A Mandelbrot image took 16–24 ms on the M4 Pro, 17–19 ms on the Arc B390,
+and about 30 ms on the T4. On the Arc and the T4, that is roughly twice as long as the `KernelContext` version.
 
-All three are fixed for the upcoming Groovy 6.0.1 and 7.0.0-alpha-1 releases. The third makes Groovy's bytecode
-smaller and closer to javac's in general, not just for TornadoVM. With a Groovy build that includes
-them, such as a 6.0.1-SNAPSHOT build, the `@Parallel` versions of both examples run on Metal and OpenCL. They give the same results as
-the `KernelContext` versions, at 17–21 ms per Mandelbrot image on the M4 Pro, and 14–17 ms on the Arc B390. TornadoVM turns each `@Parallel`
+TornadoVM turns each `@Parallel`
 loop into a grid-stride loop, where each GPU thread starts at its own index and steps by the number of threads.
 Here is the vector add:
 
@@ -412,15 +406,12 @@ while (i < 4096) {
 }
 ----
 
-The third fix also tidies the `KernelContext` kernels. The `while` condition in the
-Mandelbrot kernel no longer goes through an extra `0`/`1` flag variable in the generated Metal code.
-
 == Caveats
 
 This was an experiment rather than a supported configuration, so:
 
-* We used macOS on an M4 Pro, with TornadoVM's Metal and OpenCL backends, and a single
-  Colab run of the CUDA backend on a T4, and the OpenCL backend on Windows with an Intel Arc B390,
+* We used macOS on an M4 Pro, with TornadoVM's Metal and OpenCL backends, two
+  Colab runs of the CUDA backend on a T4, and the OpenCL backend on Windows with an Intel Arc B390,
   all with JDK 21. We haven't tried other platforms.
 * Kernels must be `@CompileStatic`, and should be written in the Java-like subset of Groovy that
   TornadoVM supports: primitives, TornadoVM's array types, simple loops and calls.
@@ -429,26 +420,29 @@ This was an experiment rather than a supported configuration, so:
 
 == Conclusion
 
-TornadoVM doesn't mention Groovy, but with Groovy 6.0.0 and TornadoVM 8.0.0 you can write GPU
+TornadoVM doesn't mention Groovy, but you can write GPU
 kernels in Groovy today. Use `@CompileStatic` and the `KernelContext` API, and take care with floats:
 Groovy's habit of widening float arithmetic to double, and moving float literals into fields, is
 harmless on the JVM but not on a GPU without double precision. A small AST transformation
 takes care of both and keeps the kernel code readable. The result renders a 3840&#215;3200 Mandelbrot
-image in well under 20 ms on an Apple M4 Pro GPU, and the same code runs unchanged on an NVIDIA T4 through CUDA and on an Intel Arc B390 through OpenCL on Windows.
+image in under 20 ms on an Apple M4 Pro GPU, and the same code runs unchanged on an NVIDIA T4 through CUDA and on an Intel Arc B390 through OpenCL on Windows.
 
-The more Java-like `@Parallel` loops need three Groovy fixes, coming in Groovy 6.0.1,
-and those fixes make Groovy's bytecode a little more javac-like along the way.
+The more Java-like `@Parallel` loops work too, with Groovy 6.0.1 or later.
 
 == Further information
 
 * https://www.tornadovm.org[TornadoVM], its
   https://github.com/beehive-lab/TornadoVM[GitHub repository] and
   https://tornadovm.readthedocs.io[documentation]
-* https://github.com/beehive-lab/TornadoVM/releases/tag/v8.0.0[TornadoVM 8.0.0 release]
+* https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.0[TornadoVM 8.3.0 release]
 * https://github.com/paulk-asert/groovy-tornadovm[groovy-tornadovm] companion repo, including the
   https://colab.research.google.com/github/paulk-asert/groovy-tornadovm/blob/main/notebooks/tornadovm-cuda-colab.ipynb[CUDA notebook for Colab]
-* link:https://issues.apache.org/jira/browse/GROOVY-12540[GROOVY-12540],
-  link:https://issues.apache.org/jira/browse/GROOVY-12541[GROOVY-12541] and
-  link:https://issues.apache.org/jira/browse/GROOVY-12542[GROOVY-12542]
 * link:matrix-calculations-with-groovy-apache.html[Matrix calculations with Groovy], including cuBLAS on a GPU
 * link:../releasenotes/groovy-6.0.html[Groovy 6.0 release notes]
+
+.Update history
+****
+*28/Oct/2026*: Initial version. +
+*10/Nov/2026*: Added results for an Intel Arc B390 GPU on Windows, using OpenCL. +
+*12/Dec/2026*: Updated for Groovy 6.0.1 and TornadoVM 8.3.0. With Groovy 6.0.0 and TornadoVM 8.0.0, `@Parallel` loops didn't compile, and the `KernelContext` timings were similar: 11–17 ms on the M4 Pro, about 9 ms on the Arc B390 and 16.8 ms on the T4.
+****
