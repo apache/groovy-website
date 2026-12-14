@@ -1,0 +1,642 @@
+= Who tests the tests? Testing with Groovy 6 in the age of AI agents
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-14T08:00:00+00:00
+:keywords: groovy, java, testing, property-based testing, hegel, pitest, mutation testing, jazzer, fuzzing, ai agents, junit
+:description: When an AI agent writes the code and the tests, what does a green build prove? Property, mutation and fuzz testing with Groovy 6, Hegel, Pitest & Jazzer.
+
+== Introduction
+
+> [blue]#AI agents are good at writing tests that pass. This post looks at how to find out whether those tests mean anything, using Groovy 6 with property-based testing (Hegel), mutation testing (Pitest) and fuzzing (Jazzer).#
+
+image:img/who_tests_the_tests.png["100% coverage, 100% mutation score, wrong answer", width=800]
+
+In 2022, we looked at
+https://groovy.apache.org/blog/testing-your-java-with-groovy[testing your Java with Groovy].
+That post started with a small Java method, reached 100% line and branch
+coverage, and then found the method was still wrong. Property-based testing
+and mutation testing came to the rescue.
+
+Those techniques are still underused, but the reason to care about them has
+changed. Back then, a person wrote the code and the same person, or a colleague,
+wrote the tests. Now an agent may write both in a single step. If it
+misunderstands the requirements, it can do so twice, once in the code and once in
+the tests, and the build will be green.
+
+Couldn't we just write better requirements? We should, and Groovy gives us a growing choice of ways to do it:
+a Markdown specification or doc comment, the
+link:../releasenotes/groovy-7.0.html#contracts[`@Spec`] annotation coming in Groovy 7, or
+<<contracts,design-by-contract annotations>> that are checked as the code runs,
+or proved correct at compile time.
+But prose can be misread, contracts rarely say everything, and
+a perfect way to specify software doesn't look to be coming soon. However good our
+specifications become, we'll still want tests alongside them.
+
+So the question for this post is: *who tests the tests?* We'll see:
+
+* a property-based test that passes and proves nothing
+* a test suite with 100% line coverage _and_ a 100% mutation score, for a program
+  that gets the wrong answer
+* a fuzz test that passes after 2.5 million runs without testing anything
+
+Each has a fix, and together the fixes make a useful set of rules to give an agent.
+
+The earlier post covers Spock, JaCoCo and the basics of each technique, and we won't
+repeat that here. The examples are in the
+https://github.com/paulk-asert/groovy-who-tests-the-tests[groovy-who-tests-the-tests]
+companion repo. The bugs in its `draft` packages were planted on purpose.
+
+== A property that proves nothing
+
+Here is the fixed version of the Java method from the earlier post.
+It adds the two biggest of three numbers:
+
+[source,java]
+----
+public static int sumBiggestPair(int a, int b, int c) {        // Java
+    int op1 = a;
+    int op2 = b;
+    if (c > Math.min(a, b)) {
+        op1 = c;
+        op2 = Math.max(a, b);
+    }
+    return op1 + op2;
+}
+----
+
+In a property-based test, we don't choose the inputs. We describe something that should
+be true for every input, and a library tries to prove us wrong.
+We'll use https://hegel.dev[Hegel], of which more shortly:
+
+[source,groovy]
+----
+@HegelTest
+void 'works for any three integers'(TestCase tc) {
+    def (a, b, c) = ['a', 'b', 'c'].collect { tc.draw(integers(), it) }
+    assert sumBiggestPair(a, b, c) instanceof Integer
+}
+----
+
+It has a confident name, it tries a hundred random inputs, and it passes. It is also
+worthless: the method returns an `int`, so the assertion can't fail.
+
+Compare it with this one, which checks the answer against a simpler implementation,
+known as a _test oracle_:
+
+[source,groovy]
+----
+@HegelTest
+void 'agrees with a simpler implementation'(TestCase tc) {
+    def (a, b, c) = ['a', 'b', 'c'].collect { tc.draw(integers(), it) }
+    def (al, bl, cl) = [a, b, c]*.toLong()
+    assert sumBiggestPair(a, b, c) == [al + bl, al + cl, bl + cl].max().toInteger()
+}
+----
+
+Both tests pass. Both give the same line coverage. How would you, or an
+agent, tell them apart without reading them closely?
+
+== Mutation testing as the judge
+
+https://pitest.org[Pitest] makes small changes (_mutants_) to the compiled code and
+re-runs the tests. If the tests still pass, the mutant _survived_, and nothing
+was checking that piece of behaviour. Running it against each test:
+
+[cols="2,>1,>1",options="header"]
+|===
+| Test | Line coverage | Mutants killed
+| `works for any three integers` | 86% | 0 of 4
+| `agrees with a simpler implementation` | 86% | 3 of 4
+|===
+
+Coverage can't separate the two tests, but mutation testing can. Replacing the whole
+result with `0` doesn't bother the first test at all.
+
+The one survivor changes `>` to `>=`. When `c` equals the smaller of `a` and `b`, both versions
+give the same answer, so no test could kill it. Such _equivalent mutants_ are
+the reason that 100% isn't always a sensible target.
+
+It's tempting to stop here, and tell the agent to keep going until the mutation score is
+high enough. That isn't sufficient, as the next example shows.
+
+== A perfect score for a wrong answer
+
+Our second example is a small Java class that evaluates integer expressions, with
+`+`, `-`, `*`, `%`, unary minus and parentheses. Here is the part of the draft that handles
+addition and subtraction. The part for `*` and `%` follows the same pattern:
+
+[source,java]
+----
+private long sum() {                                           // Java
+    long left = product();
+    if (accept('+')) return left + sum();
+    if (accept('-')) return left - sum();
+    return left;
+}
+----
+
+And here are some example tests, covering each operator, precedence and parentheses:
+
+[source,groovy]
+----
+@ParameterizedTest
+@CsvSource(['1+2, 3', '5-3, 2', '2+3*4, 14', '(2+3)*4, 20', '-5+8, 3', '17%5, 2'])
+void evaluates(String expr, long expected) {
+    assert Calculator.evaluate(expr) == expected
+}
+----
+
+They look like a reasonable set. All six pass, and Pitest is delighted:
+
+----
+>> Line Coverage (for mutated classes only): 25/25 (100%)
+>> Generated 34 mutations Killed 34 (100%)
+----
+
+Every line is covered and every mutant is dead. But ask for `1-2-3` and you get `2`
+rather than `-4`. The code works out `1-(2-3)`, because `sum()` calls itself for
+everything to the right of the operator. None of the examples uses two operators of the
+same precedence in a row.
+
+Mutation testing tells us whether the tests notice _changes_ to the code. It can't
+tell us that the code was wrong to begin with, or that a kind of input is missing.
+In 2022, the lesson was that 100% coverage isn't enough. Neither is a 100% mutation score.
+
+== Letting Groovy be the oracle
+
+What we need is an independent opinion about the right answer, and for arithmetic
+we have one to hand. Groovy can evaluate expressions too:
+
+[source,groovy]
+----
+@HegelTest
+void 'agrees with Groovy'(TestCase tc) {
+    def expr = tc.draw(expressions(), 'expr')
+    assert evaluate(expr) == groovyResult(expr)
+}
+----
+
+The `groovyResult` method calls `Eval.me`, after adding an `L` suffix to each number so that Groovy
+uses `long` arithmetic like our calculator. The `expressions` generator builds random
+expressions from smaller ones:
+
+[source,groovy]
+----
+static Generator<String> expressions(int depth = 4) {
+    def number = integers().min(0).max(99).map { "$it".toString() }
+    if (!depth) return number
+    def expr = expressions(depth - 1)
+    def divisor = integers().min(1).max(99)
+    def negated = expr.map { "-($it)".toString() }
+    def nested = expr.map { "($it)".toString() }
+    def binary = tuples(expr, sampledFrom('+', '-', '*'), expr)
+        .map { "${it.value1()} ${it.value2()} ${it.value3()}".toString() }
+    def remainder = tuples(expr, divisor).map { "${it.value1()} % ${it.value2()}".toString() }
+    oneOf(number, expr, negated, nested, binary, remainder)
+}
+----
+
+Running the property against the draft finds the problem at once:
+
+----
+expr = "2 * 1 % 2";
+
+assert evaluate(expr) == groovyResult(expr)
+       |        |     |  |            |
+       2        |     |  0            '2 * 1 % 2'
+                |     false
+                '2 * 1 % 2'
+----
+
+The random expression that first failed may have been much longer. Hegel _shrinks_ it to
+something minimal before reporting it, and Groovy's power assertion shows the rest.
+This run happened to find the `*` and `%` version of the bug. Others report `0 - 0 + 1`.
+
+The fix is to use a loop rather than recursion for operators of the same precedence, and the property then passes.
+
+== About Hegel
+
+The earlier post used https://jqwik.net[jqwik] for its properties, so why the change?
+
+jqwik is now in maintenance mode, and starting with version 1.10 it has an
+https://jqwik.net/docs/current/user-guide.html#anti-ai-usage-clause[Anti-AI Usage Clause].
+The project says it isn't meant to be used by AI coding agents at all.
+Version 1.10.0 went further: its test output included an instruction, hidden from people
+using a terminal, telling agents to
+https://snyk.io/blog/protestware-open-source-maintainer-qwik-1-10-0-prompt-injection/[delete jqwik tests and code].
+Version 1.10.1 replaced that with a milder message.
+
+Whatever you think of the method, the maintainer's wishes are clear. If agents
+work on your code base, choose something else for new tests. The episode is
+also a reminder that everything an agent reads, including test output, is input to the agent.
+
+https://github.com/hegeldev/hegel[Hegel] is a newer option. It's a family of libraries
+from the developers of Python's https://github.com/HypothesisWorks/hypothesis[Hypothesis],
+sharing one engine, and the Java version works well from Groovy:
+
+* A test is an ordinary JUnit method with a `TestCase` parameter. Values are
+  _drawn_ as the test runs, so a later value can depend on an earlier one using normal code.
+* Shrinking is built in, and needed no extra code for our expression generator.
+* Failures are remembered and replayed on the next run, and the output includes a
+  `reproduceFailure` string that you can paste into a test.
+* It also supports stateful testing. Our post on testing with
+  https://groovy.apache.org/blog/testing_permutations_combinations[combinations and permutations]
+  shows that technique with jqwik, along with all-pairs testing.
+
+Two cautions. Hegel is in beta, and warns that there may be breaking changes.
+It also uses a native engine, bundled for Linux, Windows and Apple Silicon Macs, but not for Intel Macs.
+
+The build needs one dependency alongside Groovy and JUnit:
+
+[source,groovy]
+----
+testImplementation "dev.hegel:hegel-jna:0.14.7" // JDK 17+, or use dev.hegel:hegel for JDK 22+
+----
+
+== Annotations that carry their own tests
+
+Finding a good property is usually the hard part. Sometimes the code already
+states one. Groovy 6 has `@Associative` and `@Reducer` annotations for methods used to
+combine values, and its
+https://groovy.apache.org/blog/groovy6-functional[CombinerChecker] can insist on them when you
+run a parallel reduction. The compiler checks that the claim has been _made_. It's up to us to
+check that it's _true_.
+
+That earlier post had an agent generate a test for each annotation.
+Here we skip the generated code and run the claims directly. Nor do we need to
+limit ourselves to Groovy's own annotations. The Checker Framework has `@Deterministic`, for instance, and
+you can create your own. With a small `@Law` annotation, a new annotation can carry its meaning as a closure:
+
+[source,groovy]
+----
+@Law({ f, a -> f(f(a)) == f(a) })
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.METHOD)
+@interface Idempotent { }
+
+@Law({ f, a, b -> f(a, b) == f(b, a) })
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.METHOD)
+@interface Commutative { }
+----
+
+The first parameter, `f`, is the annotated method, and the rest are values for Hegel to draw.
+The annotations work on Java code too. Here are two methods making three claims:
+
+[source,java]
+----
+/** Adds, clamping at the int limits instead of overflowing. */
+@Associative
+@Commutative
+public static int saturatingAdd(int a, int b) {                // Java
+    return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, (long) a + b));
+}
+
+/** Replaces spaces with dashes and tidies up double dashes. */
+@Idempotent
+public static String slug(String title) {                      // Java
+    return title.replace(' ', '-').replace("--", "-");
+}
+----
+
+`@Law` and the code that runs the laws, `LawChecks`, are part of the companion repo rather than Groovy.
+`LawChecks` is under 80 lines. It looks for annotations with a `@Law`, or in a table of laws for annotations that we don't control,
+and creates a JUnit test for each claim:
+
+[source,groovy]
+----
+@TestFactory
+Collection<DynamicTest> claims() {
+    LawChecks.of(Claims, (String): lists(sampledFrom('a', 'b', ' ', '-')).map { it.join('') })
+}
+----
+
+Two of the three claims are false:
+
+----
+saturatingAdd is associative FAILED
+    a = 1;
+    b = -1;
+    c = -2147483648;
+
+saturatingAdd is commutative PASSED
+
+slug is idempotent FAILED
+    a = "   ";
+----
+
+Clamping makes the order of additions matter near the limits, so a parallel
+reduction using `saturatingAdd` could give different answers on different runs. And three spaces
+become two dashes the first time `slug` is called, but one dash if it's called again.
+Both claims look right at a glance, which is just the kind of mistake
+a person or an agent is likely to make.
+
+[[contracts]]
+=== Contracts: the property travels with the code
+
+For a method of your own, you can state the property directly with
+Groovy's design-by-contract annotations. Here is the flawed method from 2022, this time in Groovy,
+with its requirement written as a postcondition:
+
+[source,groovy]
+----
+@Ensures({ result == [(long) a + b, (long) a + c, (long) b + c].max().toInteger() })
+static int sumBiggest(int a, int b, int c) {
+    int op1 = a
+    int op2 = b
+    if (c > a) {
+        op1 = c
+    } else if (c > b) {
+        op2 = c
+    }
+    return op1 + op2
+}
+----
+
+Remember the worthless property that only checked for an `Integer`? Without the contract,
+it passes for this flawed method too. With the contract, the same test fails:
+
+----
+a = 0;
+b = -1;
+c = 1;
+
+PostconditionViolation: <groovy.contracts.Ensures> sumBiggest(int,int,int):int
+result == [(long) a + b, (long) a + c, (long) b + c].max().toInteger()
+|      |          | | |         | | |         | | |  |     |
+0      false      0 | -1        0 1 1         | 0 1  1     1
+                    -1                        -1
+----
+
+The contract is checked on every call, so any test that calls the method with
+interesting inputs becomes a real test, however weak its own assertions are.
+The test only has to supply the inputs. Of course, someone still has to get the contract right.
+
+=== How many cases are enough?
+
+The annotation examples have a trap of their own. Hegel runs 100 cases by default, and only one or two in every 100 random
+triples show the problem with `saturatingAdd`, so some runs miss it. With completely
+random strings, `slug` is worse: we saw one failure in 3,000 attempts.
+
+A passing property means "no counterexample found this time", so it's worth making
+counterexamples easy to find. `LawChecks` runs 1,000 cases, and the test above
+builds its strings from just four characters, two of which matter to `slug`.
+
+=== When a sample isn't enough
+
+Testing can find a counterexample, but it can't show that none exists.
+For that you need a proof. If you're interested in going further, our
+https://groovy.apache.org/blog/groovy6-formal-methods[formal methods post] shows
+how the groovy-verify project can prove properties like these from Groovy 6 annotations and contracts.
+
+== A fuzz test that tests nothing
+
+Property-based testing generates _valid_ inputs and checks the answers. Fuzzing generally
+throws arbitrary input at the code, and looks for crashes.
+https://github.com/CodeIntelligenceTesting/jazzer[Jazzer] is a fuzzer for the JVM that is
+_coverage-guided_: it watches which parts of the code each input reaches, and keeps
+the inputs that reach somewhere new.
+
+Our calculator's documentation says it throws an `IllegalArgumentException` for
+any invalid input, so that's what we'll check:
+
+[source,groovy]
+----
+@FuzzTest(maxDuration = '30s')
+void 'only fails as documented'(@NotNull String text) {
+    try {
+        Calculator.evaluate(text)
+    } catch (IllegalArgumentException expected) { }
+}
+----
+
+In the draft, Jazzer needs about 7,500 runs, and less than a second, to find an input that takes
+a remainder by zero and so escapes with an `ArithmeticException`. Our property didn't
+look for that, since its generator only creates non-zero divisors. The corrected version
+survives 3 million runs.
+
+Now let's try a bigger target. Any JSON that Groovy's `JsonSlurper` can read should survive being
+written out and read again:
+
+[source,groovy]
+----
+@FuzzTest(maxDuration = '20s')
+void 'JSON survives a round trip'(@NotNull String text) {
+    def value
+    try {
+        value = new JsonSlurper().parseText(text)
+    } catch (JsonException | IllegalArgumentException ignored) {
+        return
+    }
+    assert new JsonSlurper().parseText(JsonOutput.toJson(value)) == value
+}
+----
+
+It passes after 2.5 million runs, which sounds impressive. But look at the `cov` figure
+in the output, which counts the coverage points reached:
+
+----
+#2       INITED cov: 2 ft: 2 corp: 1/1b
+#2496442 DONE   cov: 4 ft: 4 corp: 2/2b
+----
+
+Nearly 2.5 million runs reached four points. In our setup, Jazzer wasn't instrumenting
+the JSON classes, which come from a library, so it had no feedback
+to guide it and was just sending in noise. Setting the `jazzer.instrument` system property changes that:
+
+[cols="2,>1,>1",options="header"]
+|===
+| Instrumented | Runs in 20 seconds | Coverage points
+| Our classes only | 2,496,442 | 4
+| `groovy.json` as well | 955,462 | 580
+|===
+
+Both runs are green. Only the second one tested the JSON code. If an agent tells you
+that its fuzz test passed, ask to see the coverage.
+
+=== Where AI helps the fuzzer
+
+So far we've been checking up on agents, but they can help too. A fuzzer is fast but
+doesn't understand the input format, while a language model is slow but does.
+Team Atlanta, winners of DARPA's AI Cyber Challenge, combined the two in a system called
+https://team-atlanta.github.io/blog/post-sinkfuzz-glm/[Gondar]. Its agents work out
+which risky calls are worth reaching and write inputs to get there, and Jazzer
+mutates them further. On their benchmark of 54 vulnerabilities
+in Java projects, Jazzer alone exploited 8, and the best combination exploited 41.
+
+== Mutation testing for Groovy code
+
+We've used Pitest on Java so far. What if your production code is Groovy? The free version
+of Pitest has a filter, on by default, which skips classes that implement one of Groovy's runtime interfaces.
+Nearly every Groovy class implements `GroovyObject`, so nearly every Groovy class is skipped. You
+don't get a low score, you get no mutants.
+
+There is an exception. A `@CompileStatic` class that is also marked `@POJO` is compiled without
+`GroovyObject`, so Pitest treats it like any other class:
+
+[source,groovy]
+----
+@CompileStatic
+@POJO
+class PojoPair {
+    static int sumBiggest(int a, int b, int c) {
+        int op1 = a
+        int op2 = b
+        if (c > Math.min(a, b)) {
+            op1 = c
+            op2 = Math.max(a, b)
+        }
+        return op1 + op2
+    }
+}
+----
+
+Here are the results for the same method compiled four ways. The filter can be
+turned off by adding `features = ['-FGROOVY']` to the `pitest` block in your build file:
+
+[cols="2,>1,>1",options="header"]
+|===
+| `sumBiggest` version | Mutants by default | Mutants with the filter off
+| Java | 4 | 4
+| Groovy, `@CompileStatic` and `@POJO` | 4 | 4
+| Groovy, `@CompileStatic` | none | 4
+| Groovy, dynamic | none | 2
+|===
+
+With `@POJO`, we get exactly the Java results, including the same equivalent survivor.
+With the filter off, `@CompileStatic` alone does just as well for this method. Dynamic Groovy gives Pitest less to
+work with, since operators become method calls rather than the bytecode instructions that Pitest knows how to change.
+
+One thing to watch: closures and lambdas are compiled to classes of their own, which do
+implement a Groovy interface. With the filter on, Pitest skips their
+bodies, even inside a `@POJO` class. If your logic lives in closures, turn the filter off.
+
+== Giving an agent the rules
+
+None of this relies on an agent being careful. Each check is a command that an agent can run, with a result
+that it can't argue with. The companion repo's `AGENTS.md` sums them up:
+
+. Derive properties from the documented contract, not from the implementation.
+  Prefer an independent oracle, a round trip or an algebraic law to "doesn't throw".
+. Run Pitest and look at the surviving mutants. Strengthen the test, or explain why
+  a survivor is equivalent.
+. A perfect mutation score doesn't prove the code is right. Keep the properties even when the
+  examples already score 100%.
+. Test what should be rejected as well as what should be accepted.
+. When fuzzing, check that the `cov:` figure grows.
+. Never narrow a generator, weaken an assertion or delete a failing test to get a green build.
+  Report the counterexample instead.
+
+Hegel's authors have had similar thoughts. They publish a pair of
+https://github.com/hegeldev/hegel-skill[agent skills], one for writing properties and one for reviewing them.
+The review checklist covers many of the problems we've seen, such as generators trimmed to
+dodge a failure and assertions too weak to notice one.
+
+If running the checks after each edit becomes slow, our
+https://groovy.apache.org/blog/groovy-openclover[OpenClover post] shows how
+to tell an agent exactly which tests to run.
+
+== A second pair of eyes
+
+We wanted to see how agents would fare with our flawed calculator, so we gave it to three of them
+(Claude Code with Sonnet 5.5). Each got a clean project containing only the draft, with nothing to
+suggest that it had a bug, and was asked to write tests for it, with JUnit and Hegel available.
+One had no further guidance, one used Hegel's skill, and one used the skill and was also told to run Pitest and
+deal with any surviving mutants.
+
+All three found the grouping bug. They also left their failing tests in place and reported the problem, rather than
+adjusting the tests to match the code. Even the agent with no guidance wrote properties as well as examples, and
+ran Pitest after finding it in the build file.
+
+The main difference was in what they did with the less obvious problems. All three noticed that `1%0` throws an
+`ArithmeticException`, and that very deep nesting overflows the stack. The two using the skill wrote failing tests for
+both. The agent without it mentioned them in its report as behaviour to decide on, but its tests _expect_ the
+`ArithmeticException`, and none of them covers deep nesting. That's a defensible choice, but a
+report is easily lost, whereas a failing test isn't.
+
+Here is what each run cost:
+
+[cols="2,>1,>1,>1",options="header"]
+|===
+| | No guidance | Hegel skill | Hegel skill and Pitest
+| Found the grouping bug | yes | yes | yes
+| Cost | $0.36 | $0.42 | $0.51
+|===
+
+The best result was one that we hadn't planned. All three agents pointed out that `1 2` evaluates to `12`. The calculator
+removed all spaces before it started parsing, so two separate numbers became one. We hadn't planted that bug, and
+our corrected version had it too. Looking back, it's easy to see how it got past each of our checks:
+
+* Our Groovy oracle was only ever asked about valid expressions.
+* Our fuzz test only looked for undocumented exceptions, and this was a wrong answer.
+* Mutation testing has nothing to say about a requirement that nobody wrote down.
+
+Once someone has pointed it out, the missing property is short:
+
+[source,groovy]
+----
+@HegelTest
+void 'numbers need an operator between them'(TestCase tc) {
+    def (a, b) = ['a', 'b'].collect { tc.draw(integers().min(0), it) }
+    assertThrows(IllegalArgumentException) { evaluate("$a $b") }
+}
+----
+
+The corrected calculator in the companion repo passes this one as well.
+
+This was one run for each agent, on one small class, so it's an anecdote and not a benchmark.
+In particular, it doesn't show that the skill caused that difference. But it does suggest something
+simple to try: have the tests written, or at least reviewed, by an agent that didn't write the code.
+It costs little, and a fresh reader doesn't share the author's assumptions.
+Hegel's skill recommends much the same thing, asking for a review by a separate agent that isn't shown the tests.
+
+== Which technique when?
+
+[cols="2,3,3",options="header"]
+|===
+| Technique | Good at | What it can't tell you
+| Example tests, such as https://groovy.apache.org/blog/testing-your-java-with-groovy[Spock data tables]
+| Documenting intent and known edge cases
+| Anything about the cases nobody thought of
+| https://groovy.apache.org/blog/testing_permutations_combinations[Combinations and all-pairs]
+| Covering a modest set of options systematically
+| What happens outside that set
+| Property-based testing
+| Finding the cases nobody thought of
+| Whether your property is worth checking
+| Mutation testing
+| Finding tests that check too little
+| Whether the code was right in the first place
+| Fuzzing
+| Crashes and surprises from hostile input
+| Whether the answers are right, unless you check them
+| https://groovy.apache.org/blog/groovy6-formal-methods[Verification]
+| Covering every input, for the properties it can prove
+| Whether you specified the right thing
+|===
+
+The last column is the reason to combine them. Each technique has a blind spot,
+and for most of them another row in the table covers it.
+
+== Conclusion
+
+We saw three green results that meant less than they appeared to: a property that couldn't
+fail, a perfect mutation score for a calculator that couldn't subtract twice, and a fuzz test that never
+reached the code it was testing. None needed an AI agent to go wrong, but agents
+produce tests faster than we can review them, so automatic checks matter more than they did.
+
+So who tests the tests? Mutation testing checks that they notice changes, an independent
+oracle checks that they agree with the real requirements, and coverage checks that they
+reached the code at all. A fresh reader, human or agent, may spot what all of them missed. Groovy fits in nicely, whether as concise test code, as an oracle, or
+as a way to turn an annotation into a test. Deciding what the code _should_
+do is still up to us.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-who-tests-the-tests[groovy-who-tests-the-tests] companion repo
+* https://groovy.apache.org/blog/testing-your-java-with-groovy[Testing your Java with Groovy, Spock, JUnit5, Jacoco, Jqwik and Pitest]
+* https://groovy.apache.org/blog/testing_permutations_combinations[Groovy Testing with Combinations and Permutations]
+* https://hegel.dev[Hegel] and its https://github.com/hegeldev/hegel-skill[agent skills]
+* https://pitest.org[Pitest] and https://github.com/CodeIntelligenceTesting/jazzer[Jazzer]
+* https://arxiv.org/abs/2604.01645[Contextualizing Sink Knowledge for Java Vulnerability Discovery], the Gondar paper
+
+Versions used: Groovy 6.0.1, Hegel 0.14.7, Pitest 1.30.2, Jazzer 0.30.0, JUnit 6.1.3, Gradle 9.8.2 and JDK 21.
