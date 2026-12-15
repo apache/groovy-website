@@ -24,6 +24,7 @@ import groovy.text.markup.TemplateConfiguration
 import groovy.transform.CompileStatic
 import org.asciidoctor.Attributes
 import org.asciidoctor.Options
+import org.asciidoctor.SafeMode
 
 @CompileStatic
 abstract class PageTemplate extends BaseTemplate {
@@ -61,6 +62,9 @@ abstract class PageTemplate extends BaseTemplate {
      * does *not* automatically render the result so it is possible
      * to post-process the generated HTML.
      * @param body the asciidoctor markup
+     * @param options {@code attributes}, a map of document attributes, and
+     *        {@code safe}, a {@link SafeMode} (an inline SVG diagram needs one
+     *        below SECURE, so that the image can be read back in)
      */
     String asciidocText(String body, Map options=[:]) {
         def asciidoctor = AsciidoctorFactory.instance
@@ -70,10 +74,12 @@ abstract class PageTemplate extends BaseTemplate {
         if (existingAttrs instanceof Map) {
             existingAttrs.each { k, v -> attrsBuilder.attribute(k.toString(), v) }
         }
-        def opts = Options.builder()
+        def optsBuilder = Options.builder()
                 .attributes(attrsBuilder.build())
-                .build()
-        asciidoctor.convert(body, opts)
+        if (options.safe instanceof SafeMode) {
+            optsBuilder.safe((SafeMode) options.safe)
+        }
+        asciidoctor.convert(body, optsBuilder.build())
     }
 
     String latestDocURL(String target) {

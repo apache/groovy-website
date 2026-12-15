@@ -1,10 +1,12 @@
 import generator.DocUtils
+import org.asciidoctor.SafeMode
 import org.asciidoctor.ast.Document
 
 modelTypes = {
     Document doc
     String title
     String notes
+    String imagesoutdir
 }
 
 title = doc.structuredDoctitle.main
@@ -17,7 +19,10 @@ layout 'layouts/main.groovy', true,
             script { yieldUnescaped "document.addEventListener('DOMContentLoaded',prettyPrint)" }
         },
         mainContent: contents {
-            Map options = [attributes:[DOCS_BASEURL:DocUtils.DOCS_BASEURL]]
+            // UNSAFE lets an inlined diagram's SVG be read back in. The SECURE
+            // default would also turn icons off, so they stay off here: a page's
+            // admonitions and icon: macros render as they did before.
+            Map options = [attributes:[DOCS_BASEURL:DocUtils.DOCS_BASEURL, imagesoutdir: imagesoutdir, 'icons!': ''], safe: SafeMode.UNSAFE]
             def notesAsHTML = asciidocText(notes,options)
             def matcher = notesAsHTML =~ /<h2 id="(.+?)">(.+?)<\/h2>/
             def sections = [:]

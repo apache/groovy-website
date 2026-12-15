@@ -214,11 +214,22 @@ class SiteGenerator {
 
     private void renderWiki() {
         def asciidoctor = AsciidoctorFactory.instance
+        asciidoctor.requireLibrary('asciidoctor-diagram')
         println "Rendering wiki"
 
         def wikiDir = new File(sourcesDir, "wiki")
         def gepList = [:]
-        def options = Options.builder().build()
+        // Wiki diagrams are inlined as SVG ([plantuml,Name,svg,opts=inline]),
+        // so the image asciidoctor-diagram writes is only read back during
+        // conversion. It goes to a directory beside the site output, not into
+        // it, and not next to the .adoc source. SafeMode.UNSAFE lets
+        // asciidoctor-diagram write there (see renderBlog).
+        def imagesoutdir = new File(outputDir.parentFile, 'wiki-diagrams')
+        imagesoutdir.mkdirs()
+        def options = Options.builder()
+                .safe(SafeMode.UNSAFE)
+                .attributes(Attributes.builder().attribute('imagesoutdir', imagesoutdir.absolutePath).build())
+                .build()
         wikiDir.eachFileRecurse { f ->
             if (f.name.endsWith('.adoc')) {
 
@@ -234,7 +245,7 @@ class SiteGenerator {
                 }
                 String baseDir = relativePath ? "wiki${File.separator}${relativePath.join(File.separator)}" : 'wiki'
                 def notes = f.getText('utf-8')
-                render 'wiki', bn, [notes: notes, doc: doc], baseDir
+                render 'wiki', bn, [notes: notes, doc: doc, imagesoutdir: imagesoutdir.absolutePath], baseDir
                 if (f.name.startsWith('GEP-')) {
                     def extra = new LinkedHashMap(doc.attributes)
                     extra.subtitle = doc.structuredDoctitle.subtitle
