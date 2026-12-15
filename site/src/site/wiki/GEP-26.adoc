@@ -171,22 +171,29 @@ walks the `GinqExpression` into a provider-independent `SqlQuery` model (an inte
 representation, or IR). A _renderer_ then turns that IR into something executable. There
 are two renderers, one per provider, and they are the only provider-specific code of any size.
 
-----
-GinqExpression --(shared SQL visitor)--> SqlQuery (IR)
-                                             |
-                          +------------------+------------------+
-                          v                                     v
-                NativeSqlRenderer                       JooqSqlRenderer
-            IR -> ANSI SQL text + params        IR -> JOOQ query model -> dialect
-             (small Dialect SPI)                 SQL text + params (compile time)
-                          |                                     |
-                          +------------------+------------------+
-                                             v
-                          constant SQL executed via groovy.sql.Sql
-                                             |
-                                             v
-                              Queryable<GroovyRowResult>
-----
+[plantuml, Gep26SqlPipeline, svg, opts=inline, alt="At compile time, the shared SQL visitor turns a GinqExpression into the SqlQuery intermediate model. Either the NativeSqlRenderer, which turns it into ANSI SQL text and parameters through a small Dialect SPI, or the JooqSqlRenderer, which turns it into a JOOQ query model and then dialect SQL text and parameters, produces a constant SQL string with an ordered list of parameter expressions. At run time, that SQL is executed through groovy.sql.Sql, giving a Queryable of GroovyRowResult."]
+....
+!pragma layout smetana
+skinparam ranksep 30
+rectangle "compile time" {
+  rectangle "GinqExpression" as ge
+  rectangle "SqlQuery (IR)" as ir
+  rectangle "NativeSqlRenderer\n\nIR -> ANSI SQL text + params\n(small Dialect SPI)" as nr
+  rectangle "JooqSqlRenderer\n\nIR -> JOOQ query model -> dialect\nSQL text + params" as jr
+  rectangle "constant SQL string\n+ ordered parameter expressions" as sql
+}
+rectangle "run time" {
+  rectangle "executed via groovy.sql.Sql" as exec
+  rectangle "Queryable<GroovyRowResult>" as q
+}
+ge --> ir : shared SQL visitor
+ir --> nr
+ir --> jr
+nr --> sql
+jr --> sql
+sql --> exec
+exec --> q
+....
 
 Both renderers run at *compile time* and produce the same artefact: a constant SQL string
 plus an ordered list of parameter expressions. Execution is therefore identical for both
