@@ -26,8 +26,9 @@ repositories {
 }
 
 ext.groovyVersion = '5.0.5'
-ext.asciidocVersion = '2.5.11'
-ext.asciidoctorDiagram='2.2.17'
+ext.asciidocVersion = '3.1.0'
+ext.asciidoctorDiagram='3.2.1'
+ext.asciidoctorDiagramPlantuml='1.2026.2'
 
 dependencies {
     implementation "org.apache.groovy:groovy:$groovyVersion"
@@ -41,10 +42,13 @@ dependencies {
         //exclude(group: 'org.jruby', module: 'jruby-complete')
     }
     implementation "org.asciidoctor:asciidoctorj-diagram:$asciidoctorDiagram"
-    // asciidoctorj-diagram brings asciidoctorj-diagram-plantuml in at
-    // runtime scope (versioned per PlantUML release, e.g. 1.2023.13 for
-    // diagram 2.2.17), so [plantuml,…] blocks render without depending
-    // on an external plantuml CLI being installed on the build machine.
+    // asciidoctorj-diagram 3 no longer brings PlantUML in, so it is declared
+    // here; with it, [plantuml,…] blocks render without an external plantuml
+    // CLI on the build machine. These three versions match the ones the
+    // Groovy documentation is built with, so a diagram renders the same in
+    // both, including the data-diagram-type attribute the diagram rules in
+    // modern-design.css match.
+    runtimeOnly "org.asciidoctor:asciidoctorj-diagram-plantuml:$asciidoctorDiagramPlantuml"
     //compile "org.jruby:jruby-complete:9.1.17.0"
 }
 

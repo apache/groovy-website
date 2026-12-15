@@ -19,7 +19,8 @@
 package generator
 
 import groovy.transform.CompileStatic
-import org.asciidoctor.ast.ContentNode
+import org.asciidoctor.ast.PhraseNode
+import org.asciidoctor.ast.StructuralNode
 import org.asciidoctor.extension.InlineMacroProcessor
 
 @CompileStatic
@@ -32,7 +33,7 @@ class LinkMacroProcessor extends InlineMacroProcessor {
     }
 
     @Override
-    Object process(ContentNode parent, String target, Map<String, Object> attributes) {
+    PhraseNode process(StructuralNode parent, String target, Map<String, Object> attributes) {
         String href = urlBuilder.call(target)
         String text = (attributes['text'] ?: attributes['1'] ?: target).toString()
         Map<String, Object> options = [:]
