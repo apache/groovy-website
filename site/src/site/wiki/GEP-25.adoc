@@ -98,6 +98,32 @@ reason GEP-25 is a single proposal rather than two.
 
 === One model, two directions
 
+[plantuml, Gep25TwoDirections, svg, opts=inline, alt="Ingress, Deliverable A, checked at compile time: data from a @Tainted source, such as request.getParameter, passes through a sanitizer with an @Untainted return, such as escapeHtml, before it reaches a dangerous operation with an @Untainted parameter, such as Sql.execute. Tainted data reaching that operation without a sanitizer is a compile error. Egress, Deliverable B, masked at run time: a @Redacted property, whose value is @Sensitive, appears as a mask such as *** in the generated string forms, such as toString, dump, inspect and GString interpolation of the object, so the real value does not reach an observation point such as a log or a stack trace. Both draw on one shared sink registry and model library."]
+....
+!pragma layout smetana
+skinparam ranksep 30
+rectangle "Ingress: taint (Deliverable A), checked at compile time" {
+  rectangle "@Tainted source\nrequest.getParameter(...)" as src
+  rectangle "sanitizer, @Untainted return\nescapeHtml(...)" as san
+  rectangle "dangerous operation, @Untainted parameter\nSql.execute, Runtime.exec, Path, response writer" as sink
+}
+rectangle "Egress: redaction (Deliverable B), masked at run time" {
+  rectangle "@Redacted property\n(its value is @Sensitive)" as red
+  rectangle "generated string form\ntoString, dump, inspect,\nGString interpolation of the object;\nsubstitutes the mask (***)" as gen
+  rectangle "observation point\nlog, stack trace, diagnostics" as obs
+}
+rectangle "shared sink registry and model library" as reg
+src --> san
+san --> sink : untainted
+src ..> sink : no sanitizer:\ncompile error
+red --> gen
+gen --> obs : masked
+sink -[hidden]-> reg
+obs -[hidden]-> reg
+reg ..> sink
+reg ..> gen
+....
+
 [cols="1,3,3"]
 |===
 | |*Ingress — taint (Deliverable A)* |*Egress — redaction (Deliverable B)*
@@ -116,7 +142,7 @@ reason GEP-25 is a single proposal rather than two.
 
 |The *boundary* that makes it safe
 |A *sanitizer* (`escapeHtml`) that returns `@Untainted`
-|A *mask* (`***`) substituted at the egress sink
+|A *mask* (`+***+`) substituted at the egress sink
 
 |Enforcement
 |*Verify* — report a compile error; the developer must fix the flow

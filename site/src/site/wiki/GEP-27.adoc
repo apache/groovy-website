@@ -263,21 +263,24 @@ enables typed dispatch of the hoisted body and the S2 path.
 
 One backend, one capability front-end, a wrapper choice:
 
-----
-closure / lambda body
-        |
-        v
- hoist to a method on the enclosing class      <-- shared backend
-        |
-   capability inference  (target type; arrow/@PackedClosures declarations;
-        |                  static-only escape + @DelegatesTo + serialization analysis)
-        v
-   +----+----+----------------------+---------------------+
-   |         |                      |                     |
-  S3        S2                     S1                    S0
- elide   metafactory SAM     PackedClosure adapter   generated class
- (no obj) (no class)         (no per-closure class)   (unchanged)
-----
+[plantuml, Gep27Architecture, svg, opts=inline, alt="A closure or lambda body is hoisted to a method on the enclosing class, the shared backend. Capability inference then picks one of four wrappers, using the target type, the arrow and @PackedClosures declarations, and, in static mode only, escape, @DelegatesTo and serialization analysis. S3 elides the value, with no object. S2 uses a metafactory SAM, with no class. S1 uses the PackedClosure adapter, with no per-closure class. S0 generates a class, unchanged from today."]
+....
+!pragma layout smetana
+skinparam ranksep 30
+rectangle "closure / lambda body" as body
+rectangle "hoist to a method on the enclosing class\n(shared backend)" as hoist
+rectangle "capability inference\n\ntarget type; arrow / @PackedClosures declarations;\nstatic-only escape + @DelegatesTo + serialization analysis" as cap
+rectangle "S3 elide\n(no object)" as s3
+rectangle "S2 metafactory SAM\n(no class)" as s2
+rectangle "S1 PackedClosure adapter\n(no per-closure class)" as s1
+rectangle "S0 generated class\n(unchanged)" as s0
+body --> hoist
+hoist --> cap
+cap --> s3
+cap --> s2
+cap --> s1
+cap --> s0
+....
 
 The elegant consequence is that the closure writer and the lambda writer stop being two
 separate mechanisms. They share the hoist backend and differ only in which wrapper the
