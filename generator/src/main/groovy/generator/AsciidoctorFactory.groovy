@@ -44,7 +44,7 @@ class AsciidoctorFactory {
 
     private static void registerLinkMacros(Asciidoctor asciidoctor) {
         String docsBase = System.getProperty('docs_baseurl') ?: 'https://docs.groovy-lang.org/latest'
-        def registry = asciidoctor.javaExtensionRegistry()
+        def registry = asciidoctor.getExtensionRegistry()
         registry.inlineMacro(new LinkMacroProcessor('jdk',     groovydocUrl('https://docs.oracle.com/en/java/javase/11/docs/api/index.html')))
         registry.inlineMacro(new LinkMacroProcessor('gjdk',    groovydocUrl("${docsBase}/html/groovy-jdk/index.html".toString())))
         registry.inlineMacro(new LinkMacroProcessor('gapi',    groovydocUrl("${docsBase}/html/gapi/index.html".toString())))
