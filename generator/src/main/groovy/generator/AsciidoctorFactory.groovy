@@ -28,6 +28,7 @@ class AsciidoctorFactory {
     private static Asciidoctor createAsciidoctor() {
         def asciidoctor = Asciidoctor.Factory.create()
         registerLinkMacros(asciidoctor)
+        asciidoctor.getExtensionRegistry().treeprocessor(new InlineSvgLabelTreeprocessor())
         asciidoctor
     }
 
