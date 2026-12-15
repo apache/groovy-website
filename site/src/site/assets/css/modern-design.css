@@ -140,7 +140,7 @@
     --code-border: hsl(198, 15%, 22%);
 
     --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.3);
-    --glass-border: hsla(0, 0%, 100%, 0.08);
+    --glass-border: #ffffff14;
 
     --conum-bg: hsl(198, 20%, 30%);
     --conum-text: #fff;
@@ -156,7 +156,7 @@
     --diagram-accent-bg: hsl(20, 45%, 19%);
     --diagram-class-spot: hsl(130, 25%, 30%);
     --diagram-interface-spot: hsl(255, 30%, 38%);
-    --diagram-other-spot: hsl(0, 0%, 35%);
+    --diagram-other-spot: #595959;
 }
 
 /* System preference: apply dark when OS prefers it and no explicit theme is set */
@@ -206,7 +206,7 @@
         --code-border: hsl(198, 15%, 22%);
 
         --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.3);
-        --glass-border: hsla(0, 0%, 100%, 0.08);
+        --glass-border: #ffffff14;
 
         --conum-bg: hsl(198, 20%, 30%);
         --conum-text: #fff;
@@ -222,7 +222,7 @@
         --diagram-accent-bg: hsl(20, 45%, 19%);
         --diagram-class-spot: hsl(130, 25%, 30%);
         --diagram-interface-spot: hsl(255, 30%, 38%);
-        --diagram-other-spot: hsl(0, 0%, 35%);
+        --diagram-other-spot: #595959;
     }
 }
 
