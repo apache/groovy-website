@@ -19,10 +19,9 @@ layout 'layouts/main.groovy', true,
             script { yieldUnescaped "document.addEventListener('DOMContentLoaded',prettyPrint)" }
         },
         mainContent: contents {
-            // UNSAFE lets an inlined diagram's SVG be read back in. The SECURE
-            // default would also turn icons off, so they stay off here: a page's
-            // admonitions and icon: macros render as they did before.
-            Map options = [attributes:[DOCS_BASEURL:DocUtils.DOCS_BASEURL, imagesoutdir: imagesoutdir, 'icons!': ''], safe: SafeMode.UNSAFE]
+            // UNSAFE lets an inlined diagram's SVG be read back in. It also lets a
+            // page's own :icons: font take effect, which the SECURE default ignored.
+            Map options = [attributes:[DOCS_BASEURL:DocUtils.DOCS_BASEURL, imagesoutdir: imagesoutdir], safe: SafeMode.UNSAFE]
             def notesAsHTML = asciidocText(notes,options)
             def matcher = notesAsHTML =~ /<h2 id="(.+?)">(.+?)<\/h2>/
             def sections = [:]
