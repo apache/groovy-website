@@ -1,7 +1,6 @@
 = Fruity Visual Recognition with Groovy&reg; and JSR 381
 Paul King <paulk-asert|PMC_Member>; Geertjan Wielenga <geertjanw|ASF_Member>
 :revdate: 2026-11-27T08:00:00+00:00
-:draft: true
 :keywords: groovy, jsr 381, visrec, visual recognition, image classification, deep netts, duckdb, groovy sql, ginq, emoji, machine learning, deep learning
 :description: Classifying fruit emoji with Groovy and the JSR 381 VisRec API: a closure, a DuckDB nearest-neighbour search and a Deep Netts CNN behind one interface.
 
