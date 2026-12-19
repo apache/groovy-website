@@ -1,0 +1,518 @@
+= Analysing tornadoes on TornadoVM with Groovy&reg;
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-19T08:00:00+00:00
+:keywords: groovy, tornadoes, tornadovm, jitnn, gpu, metal, jupyter, notebook, tablesaw, ginq, kernel density, data science
+:description: Explore 65 years of US tornado reports in a Groovy notebook with Tablesaw and GINQ, then map where they strike on a GPU with jitNN and TornadoVM.
+
+== Introduction
+
+> [blue]#TornadoVM runs JVM code on GPUs. With a name like that, it deserves some tornado data. In this post we explore 65 years of US tornado reports in a Groovy notebook: Tablesaw to look around, GINQ for a query with a window function, and jitNN on TornadoVM to map where tornadoes strike.#
+
+image:img/tornadoes_card.png["A density map of US tornado reports beside the matrix multiplication that computes it: 5.7 billion pairs in 29 ms on an Apple M4 Pro GPU and 15 to 30 ms on an Intel Arc B390 GPU, against 290 ms and 650 ms on the same machines' CPUs", width=800]
+
+Tablesaw's https://jtablesaw.github.io/tablesaw/tutorial[getting started tutorial] uses a dataset
+of US tornado reports from 1950 to 2014, which comes from
+https://www.spc.noaa.gov/wcm/[NOAA's Storm Prediction Center]. We'll follow the tutorial for a while
+and then go further, picking a different tool for each job:
+
+* https://jtablesaw.github.io/tablesaw/[Tablesaw], a data frame library, to explore the data
+* https://groovy-lang.org/using-ginq.html[GINQ], Groovy's built-in query language, to work out how often
+  tornadoes strike in summer
+* https://github.com/beestream-ai/jitNN[jitNN], a tensor and machine learning library built on
+  https://www.tornadovm.org[TornadoVM], to map where they strike, on a GPU if there is one
+
+Everything runs in one notebook using link:groovy-jupyter.html[groovy-jupyter], a Jupyter kernel for Groovy.
+The examples were run with version 0.2.0-SNAPSHOT of the kernel, Groovy 6.0.1 and JDK 25 on an Apple M4 Pro,
+with Tablesaw 0.44.4, jitNN 0.3.0 and TornadoVM 8.3.0. The map needs JDK 22+, and the rest runs
+on JDK 17+. You can run
+https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/tornadoes.ipynb[the notebook] yourself
+https://mybinder.org/v2/gh/paulk-asert/groovy-jupyter/main?labpath=notebooks%2Ftornadoes.ipynb[on Binder],
+with nothing to install.
+
+== Profiles
+
+Our link:groovy-jupyter.html[earlier post] used `@Grab` to bring libraries into a notebook.
+That works for any library, but a library often needs more than its jar to be pleasant in a notebook:
+some imports, and a way for its tables to show as tables. A _profile_ does all of that in one line:
+
+[source,groovy]
+----
+profile 'tablesaw'
+----
+
+----
+Tablesaw 0.44.4: Table and the column classes imported, e.g. Table.read().csv(path)
+----
+
+The data ships alongside the notebook as a gzipped CSV file:
+
+[source,groovy]
+----
+import java.util.zip.GZIPInputStream
+
+tornadoes = new GZIPInputStream(new FileInputStream('tornadoes_1950-2014.csv.gz')).withStream { Table.read().csv(it) }
+tornadoes.name = 'Tornadoes'
+tornadoes.shape()
+----
+
+----
+Tornadoes: 59945 rows X 11 cols
+----
+
+== Exploring with Tablesaw
+
+Tablesaw worked out each column's type from the data:
+
+[source,groovy]
+----
+tornadoes.structure()
+----
+
+----
+ Index  |  Column Name  |  Column Type  |
+-----------------------------------------
+     0  |         Date  |   LOCAL_DATE  |
+     1  |         Time  |   LOCAL_TIME  |
+     2  |        State  |       STRING  |
+     3  |     State No  |      INTEGER  |
+     4  |        Scale  |      INTEGER  |
+     5  |     Injuries  |      INTEGER  |
+     6  |   Fatalities  |      INTEGER  |
+     7  |    Start Lat  |       DOUBLE  |
+     8  |    Start Lon  |       DOUBLE  |
+     9  |       Length  |       DOUBLE  |
+    10  |        Width  |      INTEGER  |
+----
+
+In the notebook, this and the other tables below are shown as HTML tables. Here we show the plain text form.
+
+Let's add a month column, drop a column we don't need, and look at the deadliest tornadoes:
+
+[source,groovy]
+----
+tornadoes.addColumns(tornadoes.dateColumn('Date').month().setName('Month'))
+tornadoes.removeColumns('State No')
+tornadoes.sortDescendingOn('Fatalities').first(5)
+----
+
+----
+    Date     |    Time    |  State  |  Scale  |  Injuries  |  Fatalities  |  Start Lat  |  Start Lon  |  Length  |  Width  |  Month  |
+--------------------------------------------------------------------------------------------------------------------------------------
+ 2011-05-22  |  16:34:00  |     MO  |      5  |      1150  |         158  |    37.0524  |   -94.5932  |   21.62  |   1600  |    MAY  |
+ 1953-06-08  |  19:30:00  |     MI  |      5  |       844  |         116  |       43.1  |     -83.85  |    18.9  |    833  |   JUNE  |
+ 1953-05-11  |  16:10:00  |     TX  |      5  |       597  |         114  |      31.55  |     -97.15  |    20.9  |    583  |    MAY  |
+ 1953-06-09  |  14:25:00  |     MA  |      4  |      1228  |          94  |      42.47  |     -72.17  |    34.9  |    900  |   JUNE  |
+ 1955-05-25  |  22:15:00  |     KS  |      5  |       273  |          80  |         37  |     -97.25  |    48.4  |   1320  |    MAY  |
+----
+
+The first row is the Joplin, Missouri tornado of 2011. Three of the other four struck within a month of each other in 1953.
+
+Tablesaw's filters are _selections_. Groovy's operator overloading lets us combine them with `&` and `|`.
+These are April's deadly tornadoes that were over 300 yards wide or travelled more than 10 miles:
+
+[source,groovy]
+----
+deadly = tornadoes.intColumn('Fatalities').isGreaterThan(0)
+april = tornadoes.dateColumn('Date').isInApril()
+big = tornadoes.intColumn('Width').isGreaterThan(300) | tornadoes.doubleColumn('Length').isGreaterThan(10)
+found = tornadoes.where(deadly & april & big)
+println found.shape()
+found.selectColumns('Date', 'State', 'Scale', 'Fatalities', 'Width', 'Length').first(5)
+----
+
+----
+Tornadoes: 328 rows X 11 cols
+
+    Date     |  State  |  Scale  |  Fatalities  |  Width  |  Length  |
+----------------------------------------------------------------------
+ 1950-04-28  |     OK  |      3  |           1  |    400  |    20.8  |
+ 1951-04-21  |     MS  |      3  |           2  |     10  |    33.5  |
+ 1952-04-04  |     LA  |      2  |           4  |     67  |    20.4  |
+ 1953-04-09  |     IL  |      3  |           3  |    750  |   156.7  |
+ 1953-04-09  |     IL  |      3  |           1  |    750  |      37  |
+----
+
+The `Scale` column is the tornado's rating on the Fujita scale (the Enhanced Fujita scale from 2007).
+It runs from 0 to 5, with -9 for unknown. Injuries climb steeply at the top of it:
+
+[source,groovy]
+----
+import static tech.tablesaw.aggregate.AggregateFunctions.median
+
+tornadoes.summarize('Injuries', median).by('Scale').sortOn('Scale')
+----
+
+----
+ Scale  |  Median [Injuries]  |
+-------------------------------
+    -9  |                  0  |
+     0  |                  0  |
+     1  |                  0  |
+     2  |                  0  |
+     3  |                  1  |
+     4  |                 12  |
+     5  |                107  |
+----
+
+A cross-tab counts each combination of two columns, with totals. Here are the ten states with the most reports:
+
+[source,groovy]
+----
+tornadoes.xTabCounts('State', 'Scale')
+    .with { it.where(it.stringColumn('[labels]').isNotEqualTo('Total')) }
+    .sortDescendingOn('total').first(10)
+----
+
+----
+ [labels]  |  -9  |   0    |   1    |   2    |   3   |  4   |  5   |  total  |
+------------------------------------------------------------------------------
+       TX  |   2  |  4377  |  2368  |  1172  |  313  |  55  |   6  |   8293  |
+       KS  |  34  |  2259  |   988  |   443  |  189  |  46  |   9  |   3968  |
+       OK  |   0  |  1509  |  1159  |   680  |  199  |  63  |  10  |   3620  |
+       FL  |   2  |  1938  |   912  |   319  |   37  |   3  |   0  |   3211  |
+       NE  |   0  |  1475  |   851  |   307  |   99  |  37  |   2  |   2771  |
+       IA  |   0  |  1019  |   761  |   433  |  116  |  49  |   7  |   2385  |
+       IL  |   0  |  1052  |   743  |   396  |  111  |  32  |   2  |   2336  |
+       MO  |   0  |   798  |   866  |   348  |  113  |  47  |   2  |   2174  |
+       MS  |   6  |   592  |   832  |   424  |  152  |  36  |   9  |   2051  |
+       CO  |   3  |  1322  |   563  |   112  |   22  |   1  |   0  |   2023  |
+----
+
+Texas leads by a wide margin, but it's also by far the largest of these states. Florida and Colorado
+make the list mostly with weak tornadoes. We'll come back to both points when we draw the map.
+
+== More tornadoes, or more reports?
+
+Before comparing one period with another, we should check how the number of reports changes over time.
+A Tablesaw table is iterable, so Groovy's `collect` and `countBy` work on its rows, and
+`displayVegaLite` charts the result:
+
+[source,groovy]
+----
+byYear = tornadoes.collect { [year: it.getDate('Date').year, strength: it.getInt('Scale') >= 2 ? '2 and up' : '0, 1 or unknown'] }
+        .countBy { it }.collect { group, n -> group + [reports: n] }
+displayVegaLite(
+    title: 'Tornado reports by year', width: 560, height: 260, data: [values: byYear],
+    mark: [type: 'line', tooltip: true],
+    encoding: [x: [field: 'year', type: 'quantitative', axis: [format: 'd'], scale: [zero: false], title: null],
+               y: [field: 'reports', type: 'quantitative', title: 'Reports'],
+               color: [field: 'strength', type: 'nominal', title: 'Scale']]
+)
+----
+
+image:img/tornadoes_by_year.png["Line chart of tornado reports by year: reports of scale 0, 1 or unknown rise from about 100 in 1950 to over 1,000 a year after 1990, while reports of scale 2 and up stay between about 100 and 400", width=720]
+
+Reports rose for decades, but nearly all of the rise is in weak tornadoes, which went unnoticed more often
+in the past. So when we compare periods later on, we'll use only those of scale 2 and up.
+
+== How often do they strike in summer?
+
+The tutorial closes with a question: what's the average number of days between one summer tornado and the next?
+Summer here runs from 21 June to 21 September.
+
+We could stay with Tablesaw, as the tutorial does, but this is a good fit for GINQ. It queries plain Groovy
+collections, and its `lag` window function finds the previous tornado in the same year.
+A window function's result can't be used in the `where` clause of the same query, so the query is nested:
+
+[source,groovy]
+----
+import java.time.MonthDay
+import static java.time.temporal.ChronoUnit.DAYS
+
+summer = tornadoes.collect { [date: it.getDate('Date'), time: it.getTime('Time')] }
+        .findAll { def day = MonthDay.from(it.date); day >= MonthDay.of(6, 21) && day < MonthDay.of(9, 22) }
+gaps = GQ {
+    from s in (
+        from t in summer
+        select t.date as date, (lag(t.date) over(partitionby t.date.year orderby t.date, t.time)) as previous
+    )
+    where s.previous != null
+    groupby s.date.year as year
+    orderby year
+    select year, count() as gaps, avg(DAYS.between(s.previous, s.date)) as days
+}.toList()
+gaps.take(5)
+----
+
+[options="header"]
+|===
+|year |gaps |days
+|1950 |46 |1.9782608695652174
+|1951 |75 |1.1066666666666667
+|1952 |64 |1.3750000000000000
+|1953 |75 |1.2133333333333333
+|1954 |124 |0.7338709677419355
+|===
+
+`MonthDay` is comparable, so Groovy's `>=` and `<` pick out the summer dates in any year.
+The first tornado of each summer has no previous one, which is what the `where` clause removes.
+Averaging the yearly figures gives our answer:
+
+[source,groovy]
+----
+"${summer.size()} summer tornadoes, on average ${gaps*.days.average().round(2)} days apart"
+----
+
+----
+15878 summer tornadoes, on average 0.47 days apart
+----
+
+That's roughly two a day somewhere in the US, all summer long.
+The tutorial's own answer is 0.59 days. Its filter for "in September, before the 22nd" combines the two
+conditions with _or_ where it means _and_, which lets in the first three weeks of every month: 47,561 tornadoes.
+
+== Where do they strike?
+
+The dataset has the latitude and longitude where each tornado started.
+We could plot them as 60,000 dots, but the dots pile up on each other and hide how many there are.
+A smoother answer is a _density map_: lay a grid over the country, and let every tornado spread
+a little weight over the grid points around it, most to the nearest and less further out.
+The weight follows a bell curve, a Gaussian. Statisticians call this
+https://en.wikipedia.org/wiki/Kernel_density_estimation[kernel density estimation].
+
+Our grid has a point every tenth of a degree, 400 across and 240 down, so 96,000 grid points.
+With nearly 60,000 tornadoes, that's 5.7 billion pairs of grid point and tornado.
+Grouping 60,000 rows was no work for a GPU. This is.
+
+=== One big matrix multiplication
+
+A helpful property of the Gaussian is that in two dimensions it's the product of two one-dimensional ones.
+The weight that a tornado gives a grid point is its weight for the grid point's latitude, times its weight for
+the grid point's longitude:
+
+image:img/tornadoes_separable.png["The weight for a grid point and a tornado is a bell curve of the difference in latitude times a bell curve of the difference in longitude. Summed over all tornadoes, the 240 by 400 map is a 240 by 59,826 matrix multiplied by a 59,826 by 400 matrix", width=760]
+
+So we don't need the 5.7 billion pairs individually. We need two much smaller tables: each grid row's
+weight for each tornado (240 x 59,826), and each grid column's weight for each tornado (400 x 59,826).
+The sum over all the tornadoes of the products is what matrix multiplication does.
+That's 38 million calls to `exp` instead of 5.7 billion, followed by one multiplication of two
+large matrices, a calculation that GPUs excel at.
+
+=== Finding a GPU
+
+The `jitnn-gpu` profile brings in jitNN, TornadoVM's runtime and one of TornadoVM's drivers from
+Maven Central. It picks Metal on a Mac, CUDA if it finds an NVIDIA GPU, and otherwise OpenCL, which
+Intel's and AMD's GPUs use. There is no separate TornadoVM install.
+If there's no GPU, as on Binder, the profile says so and leaves jitNN on the CPU:
+
+[source,groovy]
+----
+profile 'jitnn-gpu'
+----
+
+----
+jitNN 0.3.0, backend: TORNADO on Apple M4 Pro (metal)
+----
+
+=== The density map
+
+Here is the whole calculation:
+
+[source,groovy]
+----
+(west, east, south, north) = [-107f, -67f, 25f, 49f]
+(columns, rows) = [400, 240] // a grid point every tenth of a degree
+spread = 0.8f                // the bell curve's standard deviation, in degrees
+longitudes = (0..<columns).collect { west + (it + 0.5) * (east - west) / columns } as float[]
+latitudes = (0..<rows).collect { north - (it + 0.5) * (north - south) / rows } as float[]
+
+// each grid line's weight for each tornado
+bell = { float[] grid, float[] at ->
+    Tensor.of(grid, grid.length, 1).sub(Tensor.of(at, 1, at.length)).mul((1 / spread) as float).square().mul(-0.5f).exp()
+}
+// tornadoes a year in 10,000 square km around each grid point, row by row from the north west
+density = { Table table ->
+    def lat = table.doubleColumn('Start Lat').asDoubleArray() as float[]
+    def lon = table.doubleColumn('Start Lon').asDoubleArray() as float[]
+    def years = table.dateColumn('Date').year().with { it.max() - it.min() + 1 }
+    // no gradients needed, so jitNN reuses each step's memory as soon as it's done with it
+    def total = Grad.inference { bell(latitudes, lat).matmul(bell(longitudes, lon).t()) }.toFloatArray()
+    total.indexed().collect { i, weight -> // a degree is 111.32 km, less for longitudes further north
+        weight / (2 * Math.PI * spread**2) / (111.32**2 * Math.cos(Math.toRadians(latitudes[i.intdiv(columns)]))) * 10_000 / years
+    } as float[]
+}
+
+located = tornadoes.where(tornadoes.doubleColumn('Start Lat').isGreaterThan(0) & tornadoes.doubleColumn('Start Lon').isLessThan(0))
+all = density(located)
+"${located.rowCount()} tornadoes with a location; at most ${all.max().round(1)} a year in 10,000 square km"
+----
+
+----
+59826 tornadoes with a location; at most 3.9 a year in 10,000 square km
+----
+
+The `bell` closure is where the tensors come in. It makes the grid values a column (240 x 1) and the
+tornadoes' values a row (1 x 59,826). Subtracting one from the other _broadcasts_ them into the full
+240 x 59,826 table of differences, with no loops. The rest of the line is the Gaussian itself:
+divide by the spread, square, halve, negate, and take `exp`.
+
+In `density`, the single line with `matmul` produces the map: the latitude table times the transposed
+longitude table gives 240 x 400 sums, one for each grid point.
+The work is done on the GPU, and `toFloatArray()` brings the 96,000 results back into Groovy.
+
+What remains is ordinary Groovy on the CPU. It converts the weights into a figure we can explain:
+tornadoes a year in 10,000 square km, an area a little smaller than Lebanon or Jamaica.
+The Gaussian's own constant makes each tornado count exactly once across the grid.
+A square degree covers less ground the further north you go, which the cosine allows for.
+
+The data has 119 tornadoes with no location recorded, which shows as a latitude and longitude of zero.
+The `located` filter removes them.
+
+=== GPU versus CPU
+
+How long does the matrix part take? This cell times it five times:
+
+[source,groovy]
+----
+lat = located.doubleColumn('Start Lat').asDoubleArray() as float[]
+lon = located.doubleColumn('Start Lon').asDoubleArray() as float[]
+times = (1..5).collect {
+    long start = System.nanoTime()
+    Grad.inference { bell(latitudes, lat).matmul(bell(longitudes, lon).t()) }.toFloatArray()
+    (System.nanoTime() - start).intdiv(1_000_000)
+}
+"${(long) lat.length * rows * columns} pairs on ${JitnnRuntime.backend()}: $times ms"
+----
+
+----
+5743296000 pairs on TORNADO: [51, 41, 31, 29, 28] ms
+----
+
+Under 30 ms for 5.7 billion pairs, once it has warmed up. TornadoVM compiles the calculation for the GPU
+the first time it's used, and the map above had already paid that cost.
+
+For the CPU, we change the profile to `profile 'jitnn'` and run the notebook again on the same laptop.
+The map comes out the same, and the timing cell shows:
+
+----
+5743296000 pairs on CPU: [279, 291, 265, 348, 296] ms
+----
+
+So the GPU is about ten times faster. jitNN's CPU backend is no slouch, since it uses Java's Vector API,
+and 0.3 seconds would be perfectly fine for one map. The gap matters when the same calculation runs many times,
+or when the grid gets finer. The point of interest for us is that the Groovy code is the same on both.
+
+=== On an Intel GPU, on Windows
+
+It's the same on quite different hardware too. We ran the notebook, unchanged, on a Windows 11 laptop
+with an Intel Core Ultra X7 358H and its built-in Arc B390 GPU. There's no NVIDIA GPU, so the profile
+chose OpenCL by itself:
+
+----
+jitNN 0.3.0, backend: TORNADO on Intel(R) Arc(TM) B390 GPU (opencl)
+----
+
+----
+5743296000 pairs on TORNADO: [21, 16, 15, 15, 15] ms
+----
+
+On that laptop's CPU, the same cell took around 650 ms. Some GPU sessions settled at 15 ms
+and others nearer 30 ms, so even the slower ones were 20 times faster than the CPU.
+The tables, the GINQ answer and the maps all matched the Mac's.
+
+== Drawing the map
+
+We have 96,000 numbers, row by row from the north west, which is just what an image wants.
+The notebook draws the map with plain Java 2D. Here is the core of it:
+
+[source,groovy]
+----
+palette = [0x000004, 0x420A68, 0x932667, 0xDD513A, 0xFCA50A, 0xFCFFA4].collect { new Color(it) }
+shade = { double part -> // 0..1, through the palette
+    def at = part * (palette.size() - 1)
+    def (from, to, mix) = [palette[(int) at], palette[Math.min((int) at + 1, palette.size() - 1)], at % 1]
+    new Color(*['red', 'green', 'blue'].collect { (from[it] + (to[it] - from[it]) * mix) as int }).getRGB()
+}
+drawMap = { String title, float[] values, int width, int height ->
+    def top = values.max()
+    def cells = new BufferedImage(columns, rows, BufferedImage.TYPE_INT_RGB)
+    values.eachWithIndex { value, i -> cells.setRGB(i % columns, i.intdiv(columns), shade(value / top)) }
+    def image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    image.createGraphics().with {
+        setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        drawImage(cells, 0, 0, width, height, null)
+        ... // city labels and a title
+        dispose()
+    }
+    def png = new ByteArrayOutputStream()
+    ImageIO.write(image, 'png', png)
+    displayPng(png.toByteArray(), (width / 1.5) as int, (height / 1.5) as int)
+}
+drawMap('All tornado reports, 1950–2014', all, 960, 720)
+----
+
+Each grid point becomes one pixel, shaded from black through purple and orange to pale yellow,
+and Java 2D scales the small image up smoothly. A few cities help us find our way, since there are no state borders.
+The kernel's `displayPng` shows the result:
+
+image:img/tornadoes_all.png["Density map of all US tornado reports from 1950 to 2014. The brightest area runs north from Dallas through Oklahoma City, with other bright spots near Denver and around Tampa, and a dark gap over the Appalachians", width=640]
+
+Tornado Alley runs north from Texas through Oklahoma, as expected. Texas has the most reports, but the map shows
+tornadoes for a given area, and there Oklahoma is ahead. The dark gap in the east is the Appalachians.
+
+There are also bright spots near Denver and across Florida. The cross-tab hinted at the reason:
+around two thirds of Colorado's reports and three fifths of Florida's are scale 0.
+
+== Stronger tornadoes, early and late
+
+For our last question, we keep only the stronger tornadoes, scale 2 and up, which we saw were
+reported at a fairly steady rate. Has where they strike changed? We split them at 1980 and
+map each half. The `density` closure takes any Tablesaw table, so the GPU does the same job twice more:
+
+[source,groovy]
+----
+strong = located.where(located.intColumn('Scale').isGreaterThanOrEqualTo(2))
+early = strong.where(strong.dateColumn('Date').year().isLessThan(1980))
+late = strong.where(strong.dateColumn('Date').year().isGreaterThanOrEqualTo(1980))
+drawMap("Scale 2 and up, 1950–1979 (${early.rowCount()})", density(early), 960, 720)
+drawMap("Scale 2 and up, 1980–2014 (${late.rowCount()})", density(late), 960, 720)
+----
+
+image:img/tornadoes_early_late.png["Two density maps of tornadoes of scale 2 and up. From 1950 to 1979 the brightest spot is at Oklahoma City. From 1980 to 2014 it is north of Birmingham, Alabama, with Oklahoma dimmer", width=800]
+
+The bright spots near Denver and in Florida have gone, and the hot spot moves from Oklahoma towards
+Alabama and Mississippi. Each map has its own scale, so compare where they are bright, not how bright.
+
+Treat this as a hint rather than proof. How tornadoes were spotted and rated changed over these years too,
+and a split at a single year is a blunt tool. It does agree with published research, though:
+https://www.nature.com/articles/s41612-018-0048-2[Gensini and Brooks (2018)] found tornado activity
+since 1979 decreasing over parts of the Great Plains and increasing over the Midwest and Southeast.
+
+== Caveats
+
+* The timings are from two laptops, taken in a notebook, and cover one calculation that suits a GPU well.
+  They aren't a benchmark. We haven't run the notebook on an NVIDIA or AMD GPU.
+* The bell curve's spread is 0.8 degrees in both directions. A degree of longitude is shorter further north,
+  so the smoothing is a little narrower from east to west in Minnesota than in Texas. The figures
+  allow for the area, but not for the shape.
+* The spread is our choice. A smaller one gives a more detailed but noisier map, and a larger one a smoother one.
+* Tornadoes are placed where they started. Some travelled a long way: one in our April table covered 156 miles.
+* jitNN is at an early version, and its API may change.
+
+== Conclusion
+
+We used three tools in one notebook, and Groovy made it easy to move between them:
+
+* *Tablesaw* was the shortest way to look around. It read the CSV, worked out the types, and had
+  summaries and cross-tabs ready made. Groovy's operators made its filters easier to read.
+* *GINQ* needed no library and reads like SQL, window functions included. It works on any collection,
+  so it took over from Tablesaw's rows without any conversion.
+* *jitNN* suited the part that is one big calculation. A few lines of tensor code ran on the GPU through
+  TornadoVM, 10 to 20 times faster than on the CPU, on an Apple GPU and an Intel one alike. For the small queries before it, a GPU had nothing to offer.
+
+And yes, we really did just want to analyse tornadoes on TornadoVM.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/tornadoes.ipynb[The tornadoes notebook], and
+  https://mybinder.org/v2/gh/paulk-asert/groovy-jupyter/main?labpath=notebooks%2Ftornadoes.ipynb[the same on Binder]
+* https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter] and its
+  https://github.com/paulk-asert/groovy-jupyter/blob/main/docs/profiles.md[profiles]
+* https://jtablesaw.github.io/tablesaw/[Tablesaw] and its https://jtablesaw.github.io/tablesaw/tutorial[tutorial]
+* https://groovy-lang.org/using-ginq.html[GINQ]
+* https://github.com/beestream-ai/jitNN[jitNN] and https://www.tornadovm.org[TornadoVM]
+* https://www.spc.noaa.gov/wcm/[NOAA Storm Prediction Center data]
+* https://www.nature.com/articles/s41612-018-0048-2[Spatial trends in United States tornado frequency] (Gensini and Brooks, 2018)
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
+* link:groovy-tornadovm.html[Running Groovy on the GPU with TornadoVM]
+* link:groovy-butterflies.html[Butterflies from noise: a diffusion model in Groovy]
