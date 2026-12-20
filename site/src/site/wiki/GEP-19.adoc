@@ -12,7 +12,7 @@
 *Status*:: Draft
 *Leader*:: Paul King
 *Created*:: 2026-04-25
-*Last modification*:: 2026-11-02
+*Last modification*:: 2026-12-20
 ****
 
 [NOTE]
@@ -25,12 +25,12 @@ but having this draft available allows us to gather early feedback, future align
 decisions in Groovy 6 as best we can, and iterate on the design.
 We welcome feedback and discussion, but please keep in mind that the details are not yet finalized.
 
-A reference implementation of the `switch` and `instanceof` pattern features is
-under review as https://github.com/apache/groovy/pull/3055[apache/groovy#3055]
-(https://issues.apache.org/jira/browse/GROOVY-12641[GROOVY-12641]); learnings from
-that work are folded into this document. It is a draft: where this page describes
-what the implementation does, that records where the work has got to rather than a
-settled decision.
+An initial implementation of the `switch` and `instanceof` pattern features has
+been merged for Groovy 7 (https://issues.apache.org/jira/browse/GROOVY-12641[GROOVY-12641],
+https://github.com/apache/groovy/pull/3055[apache/groovy#3055]); learnings from
+that work are folded into this document, which calls it the reference implementation.
+The features are incubating: where this page describes what the implementation does,
+that records where the work has got to rather than a settled decision.
 Bracket-form assignment is deferred pending further review (see below).
 ____
 
@@ -1042,8 +1042,8 @@ patterns, `Type(...)` patterns) that does not parse today.
 [#remaining-work]
 == Remaining work
 
-These are open for discussion rather than settled. A reference
-implementation exists and informs the notes below, but it is a draft and
+These are open for discussion rather than settled. The reference
+implementation informs the notes below. It is merged but incubating, and
 its current behaviour should not be read as a decision.
 
 Several items earlier drafts listed here are now settled: severity for
