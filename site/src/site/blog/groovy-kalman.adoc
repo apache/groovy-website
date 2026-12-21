@@ -1,0 +1,280 @@
+= Turnips and turbo moles: Kalman filters with Groovy&reg;, Hipparchus and groovy-jupyter
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-21T08:00:00+00:00
+:keywords: groovy, hipparchus, kalman filter, unscented kalman filter, tracking, jupyter, notebook, vega-lite, simulation, data science
+:description: Track catapulted turnips and go-karting moles in a Groovy notebook, using the linear and unscented Kalman filters from Hipparchus.
+
+== Introduction
+
+> [blue]#A Kalman filter turns a stream of rough measurements into a good estimate of where something is and where it's going. In this post we use two of them from Hipparchus, in a Groovy notebook, to help a mole dodge a turnip and keep track of a rival go-kart.#
+
+image:img/kalman_card.png["Two home-made games, each above its sightings and the track a Kalman filter makes of them. For the turnip, the typical error is 15.7 pixels for the sightings, 5.3 for a linear filter and 2.5 for a smoothed replay. For the kart it is 11.4 for the sightings, 7.1 for a linear filter and 5.7 for an unscented one", width=800]
+
+Old computer games didn't have machine learning, so let's give them some. Ours are home-made, in the spirit of the
+classics, with a cast of garden moles. The computer player sees the game as we did, on a fuzzy old screen,
+so it only roughly knows where anything is.
+
+A https://en.wikipedia.org/wiki/Kalman_filter[Kalman filter] does better by also knowing how things move.
+It predicts where the turnip should be by now, looks at the screen, and then settles somewhere between the two,
+depending on which it trusts more. The same trick guides spacecraft and steadies the blue dot on your phone's map.
+
+You can read https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/kalman.ipynb[the whole notebook] on GitHub,
+or run it https://mybinder.org/v2/gh/paulk-asert/groovy-jupyter/main?labpath=notebooks%2Fkalman.ipynb[on Binder]
+with nothing to install.
+
+== A notebook for the job
+
+https://hipparchus.org/[Hipparchus] is a mathematics library forked from Apache Commons Math&trade;. We mentioned its
+optimizers in an link:solving-simple-optimization-problems-with-groovy.html[earlier post]. It also has several
+Kalman filters, which are a `@Grab` away:
+
+[source,groovy]
+----
+@Grab('org.hipparchus:hipparchus-filtering:5.0')
+import org.hipparchus.filtering.kalman.*
+import org.hipparchus.filtering.kalman.linear.*
+import org.hipparchus.filtering.kalman.unscented.*
+import org.hipparchus.linear.*
+import org.hipparchus.util.MerweUnscentedTransform
+import static java.lang.Math.*
+
+RealMatrix matrix(List<List<Number>> rows) { MatrixUtils.createRealMatrix(rows as double[][]) }
+RealMatrix diagonal(List<Number> values) { MatrixUtils.createRealDiagonalMatrix(values as double[]) }
+RealVector vector(List<Number> values) { MatrixUtils.createRealVector(values as double[]) }
+----
+
+The three little methods let us write matrices and vectors as Groovy lists.
+
+We're using link:groovy-jupyter.html[groovy-jupyter], a Jupyter kernel for Groovy. A notebook suits this kind of work.
+You set up a filter, chart what it did, change a number and run the cell again, while the
+simulated flights and laps stay in memory. The charts are https://vega.github.io/vega-lite/[Vega-Lite] specs written as
+Groovy maps. We'll show just the results here, and the notebook has the chart code and a few small helper methods.
+
+The examples were run with version 0.2.0-SNAPSHOT of the kernel, Groovy 6.0.2 and JDK 25. Hipparchus 5 needs JDK 21 or later.
+
+== Turnip Toss
+
+image:img/kalman_turnip_toss.svg["A mole catapults a turnip over the hills towards another mole, who is watching it through glasses", width=600]
+
+In our first game, moles take turns to catapult vegetables over the hills. Red Cap has just let fly. Specs, our mole, sees
+the turnip ten times a second, blurred by 10 pixels each way. Because the game is simulated, we know the truth
+and can keep score: `rms` gives the typical distance between two tracks.
+
+[source,groovy]
+----
+g = 9.81d
+dt = 0.1d
+flight = (0..101).collect { it * dt }.collect { t -> [t: t, x: 50 * t, y: 50 * t - g * t * t / 2] }
+seen = watch(flight, 10, 42)
+"${seen.size()} sightings, typically ${rms(points(seen), flight).round(1)} pixels from the truth"
+----
+
+----
+102 sightings, typically 15.7 pixels from the truth
+----
+
+The filter's state is the turnip's position and velocity, `[x, y, vx, vy]`, though Specs only ever sees the position.
+A few matrices describe what we know:
+
+[source,groovy]
+----
+LinearKalmanFilter linearFilter(ProcessEstimate start, double dt, double wobble, List<Number> acceleration) {
+    def A = matrix([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+    def B = matrix([[dt**2 / 2, 0], [0, dt**2 / 2], [dt, 0], [0, dt]])
+    def Q = (B * B.transpose()).scalarMultiply(wobble**2)
+    def H = matrix([[1, 0, 0, 0], [0, 1, 0, 0]])
+    def evolution = new LinearEvolution(A, B, vector(acceleration), Q, H)
+
+    new LinearKalmanFilter(new CholeskyDecomposer(1e-15, 1e-15), { evolution } as LinearProcess, start)
+}
+----
+
+* `A` moves the position along by the velocity.
+* `B` turns an acceleration, here gravity, into a change of position and velocity.
+* `Q` says how far the motion may stray from that. It allows for random accelerations of `wobble` pixels/s².
+* `H` picks out what Specs can see.
+
+Two Groovy features help here. Hipparchus matrices have a `multiply` method, so Groovy's `*` operator works on them.
+And `LinearProcess` has a single method, so a closure will do.
+
+The first guess is the first sighting, at rest, with a covariance admitting that the speed could be
+off by 100 pixels a second. Then we feed the filter one sighting at a time:
+
+[source,groovy]
+----
+start = new ProcessEstimate(0, seen[0].value.append(vector([0, 0])), diagonal([100, 100, 100**2, 100**2]))
+filter = linearFilter(start, dt, 0.1, [0, -g])
+smoother = new KalmanSmoother(new CholeskyDecomposer(1e-15, 1e-15))
+filter.observer = smoother // notes each step, for later
+estimates = [filter.corrected] + seen.tail().collect { filter.estimationStep(it) }
+"sightings ${rms(points(seen), flight).round(1)} pixels out, filtered ${rms(positions(estimates), flight).round(1)}"
+----
+
+----
+sightings 15.7 pixels out, filtered 5.3
+----
+
+The estimate starts out as rough as the sightings, then settles close to the true path:
+
+image:img/kalman_turnip.png["Chart of scattered sightings of the turnip, with the linear filter's track starting out jagged and then following the true arc", width=750]
+
+=== Should our mole move?
+
+The filter also works out the turnip's velocity, which nobody measured. With a position and a velocity, a little school
+physics says where the turnip will land while it's still in the air. Specs is standing at 510, reading a book about soil:
+
+[source,groovy]
+----
+landing = { ProcessEstimate e ->
+    def (x, y, vx, vy) = e.state.toArray()
+    x + vx * (vy + sqrt(max(0d, vy * vy + 2 * g * y))) / g
+}
+----
+
+[cols="5*>",options="header",width=80%]
+|===
+|second |estimated vx (true: 50) |predicted landing |true landing |advice
+|1 |49.1 |535 |510 |probably fine
+|2 |46.3 |430 |510 |probably fine
+|3 |52.0 |508 |510 |MOVE!
+|5 |50.4 |514 |510 |MOVE!
+|8 |50.2 |518 |510 |MOVE!
+|===
+
+The first two predictions are well out, and the advice is wrong. By the third second the
+prediction is close, with seven seconds left to put down the book.
+
+=== The action replay
+
+While the turnip is in the air, the filter has only the sightings so far. For a replay, every sighting
+can inform every estimate. The `KalmanSmoother` that we attached as an observer goes back over the filter's
+steps to do just that:
+
+[source,groovy]
+----
+smoothed = smoother.backwardsSmooth()
+----
+
+That brings the typical error down to 2.5 pixels, from 15.7 for the sightings and 5.3 for the filter.
+
+== Mole Karts
+
+image:img/kalman_mole_karts.svg["Two moles race go-karts past a row of turnips, with a map of the figure-of-eight track in the corner", width=600]
+
+No turnips were harmed, and everyone has moved on to karts. Specs, in the green kart, wants to know where the yellow kart
+is. The minimap shows it once a second, blurred by 8 pixels each way. It goes at a steady 15 pixels
+a second round a figure of eight, straight over the crossing each time with a long turn at either end.
+
+We can reuse `linearFilter`, without the gravity. To this filter, the kart goes straight at a steady speed
+apart from its `wobble`, which now has to cover the turns. If `wobble` is too small, this happens:
+
+image:img/kalman_no_corners.png["Chart of the figure-of-eight track, with the linear filter's track swinging wide of both loops", width=560]
+
+The filter slides off at each corner and takes so long to come back that the next straight suffers too. We've all
+played against someone like this.
+
+If `wobble` is too big, the filter follows the noise instead. So we need a value in between. To choose one
+fairly, we try several on 200 practice laps, each with its own blur, and keep the best:
+
+[source,groovy]
+----
+wobbles = [0.1, 0.3, 1, 2, 3, 5, 10]
+practice = (1..200).collect { seed -> watch(circuit, 8, 5000 + seed) }
+bestWobble = wobbles.min { wobble -> practice.collect { rms(linearTrack(it, wobble), circuit) }.average() }
+----
+
+----
+3
+----
+
+=== A filter that can drive
+
+A better model of a kart has a state of position, speed, heading and turn rate. But moving it involves the sine and cosine
+of the heading, which no matrix can express. An _unscented_ Kalman filter doesn't need a matrix. It picks a handful of states
+spread around its estimate, moves each one with ordinary code, and works out the new estimate from where they end up.
+
+Here is that ordinary code. In `dt` seconds the kart follows an arc, and ends up along the arc's chord:
+
+[source,groovy]
+----
+RealVector move(RealVector state, double dt) {
+    def (x, y, speed, heading, turnRate) = state.toArray()
+    double half = turnRate * dt / 2
+    double chord = speed * dt * (abs(half) < 1e-9 ? 1 : sin(half) / half)
+    vector([x + chord * cos(heading + half), y + chord * sin(heading + half), speed, heading + turnRate * dt, turnRate])
+}
+----
+
+We hand that to Hipparchus by implementing `UnscentedProcess`. Its main method moves all the states:
+
+[source,groovy]
+----
+class CorneringKart implements UnscentedProcess<Sighting> {
+    Closure<RealVector> motion
+    RealMatrix noise // how far speed and turn rate may drift in a second
+
+    UnscentedEvolution getEvolution(double previousTime, RealVector[] states, Sighting sighting) {
+        new UnscentedEvolution(sighting.time, states.collect { motion(it, sighting.time - previousTime) } as RealVector[])
+    }
+    ...
+}
+----
+
+The other three methods are one-liners in the notebook. They supply the noise, pick the position out of a state, and
+compare it with a sighting. Now the filter takes the corners:
+
+image:img/kalman_unscented.png["Chart of the figure-of-eight track, with the unscented filter's track staying close to both loops", width=560]
+
+On this lap the sightings are typically 11.4 pixels out, the linear filter 7.1 and the unscented filter 5.7.
+
+=== Was that luck?
+
+One lap doesn't prove much. So here are 200 more, separate from the practice laps, with the linear filter keeping the
+`wobble` it chose in practice. These are the average errors in pixels:
+
+[cols="<,>,>,>",options="header",width=70%]
+|===
+|track |overall |straights |turns
+|Sightings |11.30 |11.27 |11.29
+|Linear filter |8.59 |8.11 |8.76
+|Unscented filter |7.18 |7.42 |7.04
+|===
+
+The unscented filter was closer in 198 of the 200 laps. The typical error at each second of the lap shows where it gains:
+
+image:img/kalman_200_laps.png["Line chart of typical error over 200 laps. The linear filter's error rises to about 9 pixels in the shaded turns, while the unscented filter's stays at about 7", width=750]
+
+Knowing about corners pays off most in the corners, where the linear filter's error rises and the unscented one's doesn't.
+
+The gain is real but not huge, at about 16% overall, and there are some reasons to be careful with it:
+
+* The unscented filter has the right model. Our simulated kart really does hold a steady speed and turn at a steady rate.
+  A kart that brakes, drifts or gets hit by a turnip would be harder to follow.
+* We set its noise values by hand, using what we know about the kart.
+* With only one sighting a second, a well-chosen `wobble` hides much of what the linear filter doesn't know.
+  If you don't have a good model of the motion, a simple filter with a sensible `wobble` is a decent place to start.
+
+== Conclusion
+
+We gave two old-fashioned games a computer player that copes with a fuzzy screen:
+
+* When the motion is linear, as with our turnip, a `LinearKalmanFilter` needs just a few matrices, and gives you
+  velocities and predictions too.
+* When you can look back over all the data, a `KalmanSmoother` does better still.
+* When the motion isn't linear, an `UnscentedKalmanFilter` lets you describe it in ordinary code. Hipparchus also has an
+  `ExtendedKalmanFilter`, which uses the derivatives of the motion instead.
+
+Hipparchus did the mathematics, Groovy kept the code close to the ideas, and the notebook made it easy to try things and see
+what happened. To track something of your own, replace our simulated sightings with your readings.
+Each needs only a time, a value and a covariance saying how far to trust it.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/kalman.ipynb[The Kalman filter notebook], and
+  https://mybinder.org/v2/gh/paulk-asert/groovy-jupyter/main?labpath=notebooks%2Fkalman.ipynb[the same on Binder]
+* https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter]
+* https://hipparchus.org/[Hipparchus]
+* https://en.wikipedia.org/wiki/Kalman_filter[Kalman filters] on Wikipedia
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
+* link:groovy-tornadoes.html[Analysing tornadoes on TornadoVM with Groovy]
+* link:solving-simple-optimization-problems-with-groovy.html[Solving simple optimization problems with Groovy]
