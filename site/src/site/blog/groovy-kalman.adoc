@@ -50,7 +50,7 @@ You set up a filter, chart what it did, change a number and run the cell again, 
 simulated flights and laps stay in memory. The charts are https://vega.github.io/vega-lite/[Vega-Lite] specs written as
 Groovy maps. We'll show just the results here, and the notebook has the chart code and a few small helper methods.
 
-The examples were run with version 0.2.0-SNAPSHOT of the kernel, Groovy 6.0.2 and JDK 25. Hipparchus 5 needs JDK 21 or later.
+The examples were run with version 0.2.0-SNAPSHOT of the kernel, Groovy 6.0.2-SNAPSHOT and JDK 25. Hipparchus 5 needs JDK 21 or later.
 
 == Turnip Toss
 
