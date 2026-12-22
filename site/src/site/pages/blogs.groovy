@@ -7,6 +7,9 @@ list.removeAll { k, v ->
 list.each { k, v ->
     v.attributes.keywords?.split(',')*.trim().each{ keywords[it]++ }
 }
+// the word cloud shows only keywords shared by two or more posts: placing hundreds of
+// one-off keywords is slow and can crash the browser tab
+keywords = keywords.findAll { keyword, count -> count > 1 }
 layout 'layouts/main.groovy', true,
         pageTitle: "The Apache Groovy programming language - Blogs",
         extraFooter: contents {
