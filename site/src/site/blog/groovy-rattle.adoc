@@ -31,6 +31,8 @@ compilers for other languages have been verified, but that isn't what groovy-ver
 So a proof here tells you about the logic of your code: for every input the contract allows, the result is
 what the contract says.
 
+image:img/rattle_proof_layers.png["Five questions between a contract and a running program. Does the contract say what we meant? You decide, for both tools. Does the code meet the contract? Proved, for both. Is the source read correctly? Trusted and tested, for both. Does the machine code match? Proved for Rattle's compiler backend; for groovy-verify, the Groovy compiler and the JVM are trusted. Does the processor behave? Rattle trusts and tests a model of x86 and Linux; groovy-verify trusts the processor, as nearly all software does",width=800]
+
 What the two projects share is the reason for doing this at all. Rattle's README puts it this way:
 
 > We believe formal verification of programs is a critical technology for enabling the correct and
@@ -94,6 +96,7 @@ doesn't mean the program does what you wanted.
 === The Groovy version
 
 groovy-verify has no safety-only mode. Every array index is something it must prove is in bounds.
+Plain Rattle, outside its Rust dialect, works the same way.
 So the Groovy version needs a precondition, and we may as well state a postcondition too:
 
 [source,groovy]
@@ -175,6 +178,10 @@ to see what that contract really allows. Here the weaker precondition does no ha
 reads out of bounds and never exceeds 300 even for impossible games. Stating "a complete, legal game"
 exactly is harder, because where each frame starts depends on the frames before it.
 
+The postcondition deserves the same scrutiny. It limits the score but doesn't say the score is right: a
+method that always returned 0 would satisfy this contract too. Ruling that out would take a specification
+of bowling scoring itself.
+
 We can also check that the 300 isn't just a loose bound. If we claim 290 instead, with 29 a frame in the
 invariant, the proof fails with a familiar sheet (the error is trimmed again):
 
@@ -227,6 +234,40 @@ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 
 
 So one annotation does three jobs: it documents the method, it is proved at compile time, and it guards the
 method at runtime.
+
+=== What each version claims
+
+The two bowling programs make different claims, so it helps to line them up:
+
+[cols="3,2,2",options="header"]
+|===
+| Claim | Rattle's `bowling_night` | The Groovy `score`
+
+| No undefined behavior, such as a bad memory access
+| Proved
+| Left to the JVM
+
+| Every index is in bounds
+| Not claimed, may panic
+| Proved, given 21 rolls
+
+| Scoring always finishes
+| Not claimed
+| Proved
+
+| The score is between 0 and 300
+| Not claimed
+| Proved
+
+| The claims hold for the machine code
+| Proved, for its x86 and Linux model
+| Not claimed
+|===
+
+The "not claimed" entries for Rattle are about this example, not about the language. Its example shows what you
+get with nothing written by hand, while ours needed a contract and invariants. We tried it: with a similar
+contract and loop invariant, Rattle proves the same claims about the score, and carries them down to the
+machine code. It can also prove the exact score, which rules out the method that always returns 0.
 
 == Dekker's lock, the first step
 
@@ -349,6 +390,13 @@ static int run() {
     fails on: run()
 ----
 
+Here are the two orderings side by side, with the threads taking turns in the same order, A, B, B, A:
+
+image:img/rattle_dekker_race.gif["An animation of threads A and B taking turns in the order A, B, B, A. On the left, each raises its flag and then checks: both flags go up, each thread sees the other's flag up and leaves, and visits stays at 0. On the right, each checks and then raises: both see the other's flag down, then both raise their flags and visit, and visits reaches 2",width=800]
+
+On the left nobody gets in with this timing, which is safe but not much use. That's why the full lock needs
+its back off and retry.
+
 === What the model doesn't say
 
 It is worth being plain about the limits here. This proves a model of the protocol, not Groovy code running
@@ -371,12 +419,8 @@ Put the two tools side by side and the difference is one of depth and of who the
 | A new Rust-like language
 | A practical subset of Groovy, with the standard `groovy-contracts` annotations
 
-| Where the proof ends
-| A model of x86 and Linux, through verified compiler backends
-| The Groovy source, as the verifier models it
-
 | Who finds the proof
-| Written in AnTT, by people or by models
+| Rattle's tactics, guided by invariants, with harder proofs written in AnTT
 | The Z3 solver, guided by invariants in the code
 
 | What you have to trust
@@ -412,6 +456,7 @@ https://github.com/anthropics/rattle/tree/main/rattle/tests/programs/dekker[Dekk
 * K. Rustan M. Leino, https://leino.science/papers/krml260.pdf[Modeling Concurrency in Dafny]
 
 Versions used: groovy-verify at its current `main`, built against a Groovy 6.0.2 snapshot, with Z3 4.14.1.
+For Rattle, we used an unofficial community build of the compiler at commit `3237c1496`.
 
 == Conclusion
 
