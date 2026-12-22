@@ -259,6 +259,10 @@ The two bowling programs make different claims, so it helps to line them up:
 | Not claimed
 | Proved
 
+| The score is exactly right
+| Not claimed
+| Not by this contract; proved further down, with a specification of the game
+
 | The claims hold for the machine code
 | Proved, for its x86 and Linux model
 | Not claimed
@@ -314,8 +318,78 @@ game rolls = frames 10 rolls 0
 ----
 
 One more line in the invariant and a one-line lemma, and Rattle proves that too. Now the method that always
-returns 0 is rejected. We tried the same exact contract in groovy-verify, and as we wrote it, it falls
-outside the supported subset. The compiler said so, and didn't let it through.
+returns 0 is rejected.
+
+=== The exact score in Groovy
+
+When this post first went out, this is where the comparison stopped. We tried the same exact contract in
+groovy-verify, and as we wrote it, it fell outside the supported subset. The compiler said so, and didn't
+let it through. That gap has since been closed, so here is the Groovy version.
+
+The specification of bowling is an ordinary method, with a contract of its own:
+
+[source,groovy]
+----
+/** What the next `left` frames score, if the first of them starts at roll i. */
+@Pure
+@Requires({ 0 <= left && left <= 10 && 0 <= i && i + 2 * left + 1 <= rolls.length })
+@Ensures({ result == (left == 0 ? 0 :
+    rolls[i] == 10 ? 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1) :
+    rolls[i] + rolls[i + 1] == 10 ? 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2) :
+    rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)) })
+@Decreases({ left })
+static int frames(int left, int[] rolls, int i) {
+    if (left == 0) return 0
+    if (rolls[i] == 10) return 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1)
+    if (rolls[i] + rolls[i + 1] == 10) return 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2)
+    return rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)
+}
+----
+
+Its precondition keeps every read on the sheet, and `@Decreases` says the recursion ends. The scorer keeps
+its body and gets a new postcondition and a new second invariant, the same extra line Rattle needed:
+
+[source,groovy]
+----
+@Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+@Ensures({ result == frames(10, rolls, 0) })
+static int score(int[] rolls) {
+    int total = 0
+    int i = 0
+    int frame = 0
+    @Invariant({ 0 <= frame && frame <= 10 && frame <= i && i <= 2 * frame })
+    @Invariant({ total + frames(10 - frame, rolls, i) == frames(10, rolls, 0) })
+    @Decreases({ 10 - frame })
+    while (frame < 10) {
+        // as before
+    }
+    return total
+}
+----
+
+The invariant says that the total so far, plus what the frames still to play are worth, is the game. Each
+time round the loop one frame moves from the second part to the first, and after ten frames the total is
+all there is.
+
+What was missing was small. groovy-verify could already use a method inside a contract, but only one with
+no contract of its own, and `frames` needs its `@Requires` to prove its own indexing. A `@Pure` method with
+a precondition can now be used the same way. The verifier treats it as equal to its body wherever the
+precondition holds and assumes nothing about it anywhere else.
+
+With the exact contract, the method that always returns 0 no longer compiles, and the error comes with a
+sheet it gets wrong (trimmed as before):
+
+----
+[Static type checking] - Cannot prove postcondition of score holds on this return path
+    ensured: (result == this.frames(10, rolls, 0))
+    fails on: score([10, 7, 2, 7, 10, 6, 5, 6, 4, 7, 2, 10, 10, 10, 10, 10, 10, 10, 10, 10, 2] as int[])
+----
+
+A spare that takes its bonus from the wrong roll is rejected too, as it is in Rattle. That one sits at the
+edge of the solver's two-second budget: sometimes the error names a failing sheet, and sometimes it says the
+solver could not decide. Either way the class doesn't compile.
+
+The trust is where it was. Rattle's exact verdict covers the machine code. Ours covers the Groovy source.
 
 == Dekker's lock, the first step
 
@@ -503,7 +577,7 @@ https://github.com/anthropics/rattle/tree/main/rattle/tests/programs/dekker[Dekk
 * https://groovy.apache.org/blog/who-tests-the-tests[Who tests the tests?]
 * K. Rustan M. Leino, https://leino.science/papers/krml260.pdf[Modeling Concurrency in Dafny]
 
-Versions used: groovy-verify at its current `main`, built against a Groovy 6.0.2 snapshot, with Z3 4.14.1.
+Versions used: groovy-verify at its current `main`, built against Groovy 6.0.2, with Z3 4.14.1.
 For Rattle, we used an unofficial community build of the compiler at commit `3237c1496`.
 
 == Conclusion
@@ -515,12 +589,14 @@ when it is compiled, and when it can't, it shows an input that fails. The same a
 code at runtime.
 
 Porting two of Rattle's examples showed both sides. The bowling scorer gained a contract that anyone who
-has bowled can check, and the missing bonus roll turned up as a compile error. Dekker's first step
+has bowled can check, and the missing bonus roll turned up as a compile error. With a short specification
+of the game beside it, the exact score is proved as well. Dekker's first step
 could only be proved as a model, where Rattle proves the real threads. Both tools are worth having, and for
 teams on the JVM who want a second check on their code, whoever or whatever wrote it, contracts are a good
 place to start.
 
 .Update history
 ****
-*22/Dec/2026*: Initial version
+*22/Dec/2026*: Initial version +
+*22/Dec/2026*: groovy-verify now proves the exact score; added the Groovy version of that contract. Groovy version updated to Groovy 6.0.2.
 ****
