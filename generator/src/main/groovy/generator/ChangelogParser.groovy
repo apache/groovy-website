@@ -18,22 +18,15 @@
  */
 package generator
 
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import model.Changelog
 import model.Issue
 
-import java.util.regex.Pattern
-
 class ChangelogParser {
     private static final String JIRA_SERVER = 'https://issues.apache.org/jira'
     private static final String PROJECT_NAME = 'GROOVY'
-    private static final String PROJECT_ID = '12318123'
-
-    private static final String LOGNOTES_INTRO = /Release Notes - Groovy/
-    private static final String LOGNOTES_END = /<\/textarea>/
-    private static final String BUGTYPE_MARK = '** '
-    private static final String ITEM_MARK = '    * '
-    private static final Pattern ITEM_PATTERN = ~/\[(GROOVY-[0-9]+)\] - (.+)/
+    private static final int PAGE_SIZE = 100
     private static final String VERSION_PATTERN = /^((1\.)|[23456]\.)/
     public static final Map<String, String> INFO = [
             '1.1.0': 'Unreleased: renamed to 1.5.0',
@@ -98,36 +91,78 @@ class ChangelogParser {
     }
 
     private static List<Issue> changelogHTML(String id, File cacheDir) {
-        def cache = new File(cacheDir, "changelog-${id}.html")
-        def log
+        def cache = new File(cacheDir, "changelog-${id}.json")
+        List raw = null
         if (cache.exists()) {
-            log = cache.getText('UTF-8')
-        } else {
-            log = new URL("$JIRA_SERVER/secure/ReleaseNote.jspa?version=$id&styleName=Text&projectId=$PROJECT_ID").getText('UTF-8')
-            cache.write(log, 'UTF-8')
-        }
-        boolean inNotes = false
-        String type = null
-        List<Issue> issues = []
-
-        log.eachLine { line ->
-            if (line.startsWith(LOGNOTES_INTRO)) {
-                inNotes = true
-            } else if (line.startsWith(LOGNOTES_END)) {
-                inNotes = false
-            } else if (inNotes) {
-                if (line.startsWith(BUGTYPE_MARK)) {
-                    type = line - BUGTYPE_MARK
-                } else if (line.startsWith(ITEM_MARK)) {
-                    def m = ITEM_PATTERN.matcher(line)
-                    m.find()
-                    issues << new Issue(id: m.group(1), description: m.group(2), type: type)
-                }
+            raw = readCache(cache)
+            if (raw == null) {
+                println "Discarding invalid cached changelog: $cache"
+                cache.delete()
             }
         }
-        def json = new JsonSlurper().parse("$JIRA_SERVER/rest/api/2/search?jql=labels%20in%20(breaking)%20and%20fixVersion%20in%20($id)%20and%20project=GROOVY".toURL())
-        def keys = json.issues*.key
-        issues.findAll{ it.id in keys }.each{ it.description += ' *' }
-        issues
+        if (raw == null) {
+            raw = fetchIssues(id)
+            // write to a temp file then rename, so an interrupted build can't leave a partial cache entry
+            def tmp = new File(cacheDir, "changelog-${id}.json.tmp")
+            tmp.write(JsonOutput.toJson([version: id, issues: raw]), 'UTF-8')
+            if (!tmp.renameTo(cache)) {
+                cache.delete()
+                tmp.renameTo(cache)
+            }
+        }
+        raw.collect {
+            new Issue(id: it.key, type: it.type,
+                    description: escapeHtml(it.summary) + (it.breaking ? ' *' : ''))
+        }
+    }
+
+    // returns null if the cache file isn't a complete changelog written by this class
+    private static List readCache(File cache) {
+        try {
+            def json = new JsonSlurper().parse(cache, 'UTF-8')
+            if (json instanceof Map && json.issues instanceof List &&
+                    json.issues.every { it instanceof Map && it.key =~ /^$PROJECT_NAME-\d+$/ && it.type && it.summary != null }) {
+                return json.issues
+            }
+        } catch (Exception ignore) {
+        }
+        null
+    }
+
+    // fetch all issues for a fix version via the REST API, failing loudly rather than returning partial data
+    private static List fetchIssues(String id) {
+        def jql = URLEncoder.encode("project = $PROJECT_NAME AND fixVersion = $id ORDER BY key", 'UTF-8').replace('+', '%20')
+        def slurper = new JsonSlurper()
+        List result = []
+        int total = -1
+        while (total < 0 || result.size() < total) {
+            def url = "$JIRA_SERVER/rest/api/2/search?jql=$jql&fields=summary,issuetype,labels&startAt=${result.size()}&maxResults=$PAGE_SIZE"
+            def json
+            try {
+                json = slurper.parse(url.toURL())
+            } catch (Exception e) {
+                throw new IllegalStateException("Unable to fetch changelog for version id $id from $url", e)
+            }
+            if (!(json instanceof Map) || !(json.issues instanceof List) || !(json.total instanceof Number)) {
+                throw new IllegalStateException("Unexpected response fetching changelog for version id $id from $url")
+            }
+            total = json.total
+            if (json.issues.isEmpty() && result.size() < total) {
+                throw new IllegalStateException("Incomplete changelog for version id $id: got ${result.size()} of $total issues")
+            }
+            result.addAll(json.issues.collect {
+                [key     : it.key,
+                 type    : it.fields.issuetype.name,
+                 summary : it.fields.summary,
+                 breaking: 'breaking' in it.fields.labels]
+            })
+        }
+        result
+    }
+
+    // summaries were previously taken from Jira's HTML-escaped text release notes, so keep escaping them
+    private static String escapeHtml(String s) {
+        s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                .replace('"', '&quot;').replace("'", '&#39;')
     }
 }
