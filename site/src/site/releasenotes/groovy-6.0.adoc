@@ -5915,6 +5915,14 @@ a full build does.
 | _Since 6.0.1_: with `groovy.resolve.default.package.first`, `true` also
 takes sources and already loaded classes into that lookup.
 | https://issues.apache.org/jira/browse/GROOVY-12555[GROOVY-12555]
+
+| `groovy.warnings.output`
+| unset (not printed; `groovyc` prints to `stderr`)
+| _Since 6.0.2_: `stderr` or `stdout` makes each compilation print the
+warnings it collected, for build tools that don't show them; `false` turns
+off `groovyc`'s own printing (also
+`CompilerConfiguration.setWarningsOutput`).
+| https://issues.apache.org/jira/browse/GROOVY-12878[GROOVY-12878]
 |===
 
 NOTE: The `SqlInjectionChecker` compile-time check
@@ -6223,3 +6231,171 @@ generated script class in their parent class loaders
 parser's prediction cache are released before class generation, where they
 could exhaust the default 512m heap of a forked compiler
 (https://issues.apache.org/jira/browse/GROOVY-12332[GROOVY-12332]).
+
+[[Groovy6.0releasenotes-6.0.2]]
+== Addendum for 6.0.2
+
+=== Small additions
+
+* *Compiler warnings for build tools that hide them.* The new
+`groovy.warnings.output` system property (also
+`CompilerConfiguration.setWarningsOutput`) set to `stderr` or `stdout` makes
+each compilation print the warnings it collected, in the configured error
+format, whether or not it succeeds. This lets warnings reach users of tools
+such as Gradle, whose Groovy compilation reports only errors. `groovyc`
+prints its warnings after a successful compilation, to `stderr` by default;
+`stdout` redirects them and `false` turns them off
+(https://issues.apache.org/jira/browse/GROOVY-12878[GROOVY-12878]).
+* *GINQ: properties of a grouped expression after `groupby`.* With
+`groupby r.k`, the `select`, `having` and `orderby` clauses may use a
+property of the grouped expression such as `r.k.u` or `r.k.w.x`, also when
+the grouped expression has an alias or is one of several
+(https://issues.apache.org/jira/browse/GROOVY-12867[GROOVY-12867]).
+* *Faster `@CompileStatic` casts.* A cast that needs no conversion tests for
+`null` and an instance of the target type inline, and only other values go
+through the invokedynamic cast call site, which threads could contend on
+(https://issues.apache.org/jira/browse/GROOVY-12876[GROOVY-12876]).
+* *A more helpful closure packing report (incubating).* With
+`groovy.target.closure.pack.report=true`, a dynamic closure that is not
+packed is reported with the free name that kept it unpacked, such as an
+implicit-this call or an owner field, instead of "not eligible", and with how
+to pack it anyway. Closures nested in another closure are now reported too, so
+the report accounts for every closure class left
+(https://issues.apache.org/jira/browse/GROOVY-12877[GROOVY-12877]).
+* *Structured concurrency behaves like `StructuredTaskScope` (incubating).*
+A fail-fast `AsyncScope` cancels and interrupts the running siblings of a
+failed child, also once the body has returned
+(https://issues.apache.org/jira/browse/GROOVY-12893[GROOVY-12893]); a child
+launched after a sibling has failed is not run
+(https://issues.apache.org/jira/browse/GROOVY-12895[GROOVY-12895]); and
+`close()` waits until the threads of cancelled children have ended
+(https://issues.apache.org/jira/browse/GROOVY-12897[GROOVY-12897]).
+`Awaitable.all`, and `await(a, b)` which uses it, fail as soon as the first
+source fails, as documented
+(https://issues.apache.org/jira/browse/GROOVY-12788[GROOVY-12788]).
+* *Dependency updates.* ANTLR 4.13.2.23
+(https://issues.apache.org/jira/browse/GROOVY-12907[GROOVY-12907]),
+JLine 4.7.1
+(https://issues.apache.org/jira/browse/GROOVY-12883[GROOVY-12883]),
+Jackson 2.23.1
+(https://issues.apache.org/jira/browse/GROOVY-12885[GROOVY-12885]),
+Maven Resolver Supplier 2.0.27
+(https://issues.apache.org/jira/browse/GROOVY-12882[GROOVY-12882]) and
+JUnit 5.14.5
+(https://issues.apache.org/jira/browse/GROOVY-12884[GROOVY-12884]).
+
+[[Groovy6.0.2-breaking]]
+=== Breaking changes
+
+Code that compiled and ran with 6.0.1 can behave differently with 6.0.2 in
+the cases below. Most concern closure packing, which is incubating.
+https://github.com/apache/groovy/blob/GROOVY_6_0_X/COMPATIBILITY.md[COMPATIBILITY.md]
+has an entry for each, in the same order, with what to change.
+
+* *Statically compiled named arguments use a map constructor generated for
+default arguments.* Given `C(Map opts, String env = 'x')`, `new C(a: 1)`
+under `@CompileStatic` now calls the generated `C(Map)`, as dynamic and
+`@TypeChecked` code do, rather than the no-arg constructor and the setters
+(which failed when there was no no-arg constructor). `new C(map)` with a map
+that is not a literal calls `C(Map)` again, fixing a regression in 6.0.1. To
+set the properties through the setters as before, write
+`new C().tap { a = 1 }`
+(https://issues.apache.org/jira/browse/GROOVY-12846[GROOVY-12846]).
+* *A packed closure takes a single `List` argument as a closure class does*
+(incubating): where no signature accepts the list as it stands, its elements
+become the arguments, whatever the number of parameters. Arguments that no
+signature accepts, such as a lone `null` for a primitive parameter, now throw
+`MissingMethodException` rather than `GroovyCastException`, and numbers are
+converted as on a closure class
+(https://issues.apache.org/jira/browse/GROOVY-12839[GROOVY-12839]).
+* *A closure called with a lone `null` it cannot accept throws
+`MissingMethodException` again*, as in Groovy 4. Since 5.0.0, calls such as
+`{ int i -> }(null)` or `{ a, b -> }(null)` threw `NullPointerException`
+(https://issues.apache.org/jira/browse/GROOVY-12868[GROOVY-12868]).
+* *Packing decides by what a closure property name refers to* (incubating).
+A parameter or local variable named `owner`, `delegate` and so on no longer
+stops a closure being packed, while a call by a computed name, as in
+`"$name"()`, now does, and is a compile error with
+`@PackedClosures(mode = STRICT)`
+(https://issues.apache.org/jira/browse/GROOVY-12840[GROOVY-12840]).
+* *`@CompileStatic` closures that a delegate could take an owner field from
+are not packed* (incubating). An assignment to an owner field or property,
+or a read of a field with no getter, is resolved at run time in a closure
+class, so a delegate set later takes it; a packed closure bound it to the
+owner silently. Such closures, for example `list.each { total += it }`, are
+now compiled to a class, and are a compile error with
+`@PackedClosures(mode = STRICT)`. Write `this.total += it` to keep one packed
+(https://issues.apache.org/jira/browse/GROOVY-12889[GROOVY-12889]).
+* *StAX readers from `FactorySupport` bound element depth* to 1000, as the
+DOM and SAX factories do, so `XmlUtil.events` and `XmlUtil.streamElements`
+fail on a document nested more deeply. Set the `jdk.xml.maxElementDepth`
+system property to a larger bound, or to `0` for none
+(https://issues.apache.org/jira/browse/GROOVY-12910[GROOVY-12910]).
+
+=== Notable fixes
+
+* *Clearer syntax errors.* The parser no longer reports `Missing ')'` at a
+later or valid parenthesized group instead of the actual error
+(https://issues.apache.org/jira/browse/GROOVY-12875[GROOVY-12875],
+https://issues.apache.org/jira/browse/GROOVY-12892[GROOVY-12892]).
+* *Joint compilation stubs.* Stubs include `canEqual(Object)` for
+`@EqualsAndHashCode` and `@Canonical`
+(https://issues.apache.org/jira/browse/GROOVY-12851[GROOVY-12851]), the
+declared constructors of enums
+(https://issues.apache.org/jira/browse/GROOVY-12853[GROOVY-12853]) and a
+constructor's own type parameters
+(https://issues.apache.org/jira/browse/GROOVY-12855[GROOVY-12855]), and
+generating them no longer changes the classes compiled, which had a
+duplicate `$staticClassInfo$` field
+(https://issues.apache.org/jira/browse/GROOVY-12852[GROOVY-12852]).
+* *groovy-contracts.* `@Requires` and `@Ensures` work on interface methods
+with a body
+(https://issues.apache.org/jira/browse/GROOVY-12843[GROOVY-12843]), a
+contract may call a checked method more than once without a
+`StackOverflowError`
+(https://issues.apache.org/jira/browse/GROOVY-12844[GROOVY-12844]), and an
+early `yield` in a return-position arrow switch no longer crashes the
+compiler with `@Ensures` or a class `@Invariant`
+(https://issues.apache.org/jira/browse/GROOVY-12845[GROOVY-12845]).
+* *GINQ implicit aggregates* give correct results for a property whose name
+starts with a capital letter
+(https://issues.apache.org/jira/browse/GROOVY-12847[GROOVY-12847]) and
+after a `groupby` without `into`
+(https://issues.apache.org/jira/browse/GROOVY-12866[GROOVY-12866]).
+* *Type checking.* A value written to a raw or `def` map started from a map
+literal is no longer converted to the literal's inferred value type
+(https://issues.apache.org/jira/browse/GROOVY-12837[GROOVY-12837]), and a
+type checking extension given on a method receives `beforeVisitMethod` and
+`afterVisitMethod` when its class is type checked too, so checkers such as
+`PurityChecker` report there
+(https://issues.apache.org/jira/browse/GROOVY-12901[GROOVY-12901]). A
+multi-catch parameter is typed as the union of its alternatives, as in
+`javac`: in `catch (InterruptedException | ExecutionException e)`,
+`e instanceof InterruptedException` compiles again under `@CompileStatic`
+and `@TypeChecked`, and a cast to one of the alternatives is allowed
+(https://issues.apache.org/jira/browse/GROOVY-12906[GROOVY-12906]).
+* *`AsyncChannel.split` with a closure or lambda returns channels*, where it
+called the GDK `split` and returned lists (incubating;
+https://issues.apache.org/jira/browse/GROOVY-12899[GROOVY-12899]).
+* *`@TimedInterrupt` and `@ConditionalInterrupt` work on records*, which
+failed to load with a `ClassFormatError`
+(https://issues.apache.org/jira/browse/GROOVY-12900[GROOVY-12900]), and the
+interrupt transforms no longer break compilation of an emulated record with
+`copyWith=true`
+(https://issues.apache.org/jira/browse/GROOVY-12904[GROOVY-12904]).
+* *Metaclasses that intercept calls work with invokedynamic again.* A
+`MetaClassImpl` subclass implementing `AdaptingMetaClass`, such as
+Gradle's `CallInterceptingMetaClass`, was treated as a plain
+`MetaClassImpl`, so its interception was bypassed
+(https://issues.apache.org/jira/browse/GROOVY-12908[GROOVY-12908]).
+* *Property shorthand in an interface default method* works for a property
+inherited from a super-interface
+(https://issues.apache.org/jira/browse/GROOVY-12888[GROOVY-12888]).
+* *A race in method dispatch* could let a thread see a varargs method as
+not varargs
+(https://issues.apache.org/jira/browse/GROOVY-12903[GROOVY-12903]).
+* *`groovy -l` no longer leaks memory*, keeping a script class for every
+connection
+(https://issues.apache.org/jira/browse/GROOVY-3476[GROOVY-3476]), and the
+Groovy Console's Ivy plugin finds the Groovy 6 `GrapeIvy`
+(https://issues.apache.org/jira/browse/GROOVY-12848[GROOVY-12848]).
