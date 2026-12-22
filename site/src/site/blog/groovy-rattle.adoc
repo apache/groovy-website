@@ -265,9 +265,57 @@ The two bowling programs make different claims, so it helps to line them up:
 |===
 
 The "not claimed" entries for Rattle are about this example, not about the language. Its example shows what you
-get with nothing written by hand, while ours needed a contract and invariants. We tried it: with a similar
-contract and loop invariant, Rattle proves the same claims about the score, and carries them down to the
-machine code. It can also prove the exact score, which rules out the method that always returns 0.
+get with nothing written by hand, while ours needed a contract and invariants.
+
+=== The same contract in Rattle
+
+So what happens if we give Rattle a contract like ours? We moved the scorer into plain Rattle to find out:
+
+[source,rust]
+----
+/// Scores ten frames of rolls, padded with zeros to 21.
+#[total]
+pub fn score(rolls: &[u32]) -> u32
+    requires long { 21 ≤ length rolls.now }
+    requires pins { specs.legal rolls.now }
+    ensures most { result ≤ 300 }
+    ensures exact { result ≡ specs.game rolls.now }
+----
+
+`#[total]` says the function finishes and doesn't panic, and `specs.legal` says each roll is at most 10.
+The first `ensures` is our familiar limit. To prove it, Rattle needed the same loop invariant as Groovy, here
+in AnTT with `×` for "and":
+
+----
+loop-frame = λ now. (now.frame ≤ 10) × (now.i ≤ 2 * now.frame) × (now.total ≤ 30 * now.frame);
+loop-frame-measure = λ now. 10 - now.frame;
+----
+
+With that, its default tactic did the rest, and a whole program built around the scorer carries the claims
+down to the machine code. As in Groovy, a method that always returns 0 passes this much of the contract, and
+asking for only 20 rolls fails on the same two bonus reads.
+
+The second `ensures` goes further and asks for the exact score. It needs a specification of bowling, which
+is a short recursive definition:
+
+----
+-- What the next `left` frames score, if the first of them starts at roll i.
+abbrev pub frames : ℕ → List ℕ → ℕ → ℕ
+frames zero _ _ = 0
+frames (suc left) rolls i =
+  cond (eqb (pins rolls i) 10)
+    (10 + pins rolls (i + 1) + pins rolls (i + 2) + frames left rolls (i + 1))
+    (cond (eqb (pins rolls i + pins rolls (i + 1)) 10)
+      (10 + pins rolls (i + 2) + frames left rolls (i + 2))
+      (pins rolls i + pins rolls (i + 1) + frames left rolls (i + 2)))
+
+abbrev pub game : List ℕ → ℕ
+game rolls = frames 10 rolls 0
+----
+
+One more line in the invariant and a one-line lemma, and Rattle proves that too. Now the method that always
+returns 0 is rejected. We tried the same exact contract in groovy-verify, and as we wrote it, it falls
+outside the supported subset. The compiler said so, and didn't let it through.
 
 == Dekker's lock, the first step
 
