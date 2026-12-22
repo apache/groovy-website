@@ -27,12 +27,12 @@ class ChangelogParser {
     private static final String JIRA_SERVER = 'https://issues.apache.org/jira'
     private static final String PROJECT_NAME = 'GROOVY'
     private static final int PAGE_SIZE = 100
-    private static final String VERSION_PATTERN = /^((1\.)|[23456]\.)/
+    private static final String VERSION_PATTERN = /^((1\.)|[234567]\.)/
     public static final Map<String, String> INFO = [
             '1.1.0': 'Unreleased: renamed to 1.5.0',
             '1.9.0': 'Unreleased: renamed to 2.0.0',
             '2.6.0': 'Unreleased: discontinued',
-            '6.0.0': 'Unreleased: upcoming new release',
+            '7.0.0': 'Unreleased: upcoming new release',
     ]
 
     static List<Changelog> fetchReleaseNotes(File cacheDirectory) {
