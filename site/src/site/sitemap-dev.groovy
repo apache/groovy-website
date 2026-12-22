@@ -80,12 +80,24 @@ documentation {
 }
 
 downloads {
-    distribution('Groovy 6.0') {
+    distribution('Groovy 7.0') {
         description {
-            a(href: "${userSiteBase}releasenotes/groovy-6.0.html", 'Groovy 6.0')
+            a(href: "${userSiteBase}releasenotes/groovy-7.0.html", 'Groovy 7.0')
             yield ' is the next major '
             a(href: 'versioning.html', 'version')
             yield ' of Groovy designed for JDK17+. Alpha releases are not recommended for production use.'
+        }
+        version('7.0.0-alpha-1') {
+            stable false
+//            windowsInstaller 'https://groovy.jfrog.io/artifactory/dist-release-local/groovy-windows-installer/groovy-7.0.0-alpha-1/'
+        }
+    }
+    distribution('Groovy 6.0') {
+        description {
+            a(href: "${userSiteBase}releasenotes/groovy-6.0.html", 'Groovy 6.0')
+            yield ' is the latest major '
+            a(href: 'versioning.html', 'version')
+            yield ' of Groovy designed for JDK17+.'
         }
         version('6.0.2') {
             stable true
@@ -100,7 +112,7 @@ downloads {
     distribution('Groovy 5.1') {
         description {
             a(href: "${userSiteBase}releasenotes/groovy-5.1.html", 'Groovy 5.1')
-            yield ' is the latest stable '
+            yield ' is the previous stable '
             a(href: 'versioning.html', 'version')
             yield ' of Groovy designed for JDK11+.'
         }
@@ -114,23 +126,12 @@ downloads {
             windowsInstaller 'https://groovy.jfrog.io/artifactory/dist-release-local/groovy-windows-installer/groovy-5.1.4/'
         }
     }
-    distribution('Groovy 5.0') {
-        description {
-            a(href: "${userSiteBase}releasenotes/groovy-5.0.html", 'Groovy 5.0')
-            yield ' is superseded by 5.1 releases.'
-        }
-        version('5.0.8') {
-            stable true
-            archive true
-            windowsInstaller 'https://groovy.jfrog.io/artifactory/dist-release-local/groovy-windows-installer/groovy-5.0.8/'
-        }
-    }
     distribution('Groovy 4.0') {
         description {
             a(href: "${userSiteBase}releasenotes/groovy-4.0.html", 'Groovy 4.0')
-            yield ' is the previous stable '
+            yield ' is an earlier stable '
             a(href: 'versioning.html', 'version')
-            yield ' of Groovy designed for JDK8+ with much improved JPMS support.'
+            yield ' of Groovy designed for JDK8+.'
         }
         version('4.0.34') {
             stable true
@@ -140,18 +141,6 @@ downloads {
             stable true
             archive true
             windowsInstaller 'https://groovy.jfrog.io/artifactory/dist-release-local/groovy-windows-installer/groovy-4.0.33/'
-        }
-    }
-    distribution('Groovy 3.0') {
-        description {
-            a(href: "${userSiteBase}releasenotes/groovy-3.0.html", 'Groovy 3.0')
-            yield ' is an earlier '
-            a(href: 'versioning.html', 'version')
-            yield ' of Groovy still in widespread use and designed for JDK8+ with a new more flexible parser.'
-        }
-        version('3.0.25') {
-            stable true
-            windowsInstaller 'https://groovy.jfrog.io/artifactory/dist-release-local/groovy-windows-installer/groovy-3.0.25/'
         }
     }
 }
