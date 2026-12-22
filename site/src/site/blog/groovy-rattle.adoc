@@ -1,0 +1,433 @@
+= Strikes, spares and proofs: Rattle's examples in Groovy&reg; with groovy-verify
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-22T08:00:00+00:00
+:keywords: groovy 6, formal methods, verification, groovy-verify, rattle, design by contract, contracts, Z3, SMT, AI generated code, concurrency
+:description: Two example programs from Anthropic's Rattle, ported to Groovy contracts and checked by groovy-verify: a bowling scorer and a step of Dekker's lock.
+
+== Introduction
+
+> [blue]#Rattle is a new language from Anthropic that proves programs correct all the way down to machine code. We port two of its examples to ordinary Groovy contracts, where the proofs are shallower but the contracts are easy for a person to read and check.#
+
+image:img/rattle_card.png["A bowling scorecard for the Pin Pushers whose tenth frame is a spare with no bonus roll. Below it, a Groovy score method whose contract says a sheet of 21 rolls scores between 0 and 300, proved at compile time, and the same method given only 20 rolls, rejected with a sheet that ends on a spare. groovy-verify offers readable contracts for human review, a second check on AI-written code, and a modern option on the JVM",width=800]
+
+https://github.com/anthropics/rattle[Rattle] is a Rust-like language from Anthropic, released as a
+research preview. You state what a function needs and what it promises in `requires` and `ensures`
+clauses, and the proofs are written in AnTT, Rattle's own proof assistant. Its README describes the goal as
+"end-to-end verification of general-purpose programs, all the way down to their executable's bytes running
+on the target processor". The proofs end at a formal model of x86 and Linux.
+
+Every proof stops somewhere, and below that point you rely on trust and testing. Rattle's proofs go a
+remarkably long way down. Its compiler backend is proved to preserve the meaning of your program, so a bug
+there can't quietly undo what you proved about your code.
+
+https://github.com/paulk-asert/groovy-verify[groovy-verify] stops much higher up, at the Groovy source. It
+is an experimental verifier for a practical subset of Groovy, mostly the statically checked part, and it
+tells you when code falls outside that subset. It reads the standard `groovy-contracts` annotations and asks
+the Z3 solver to prove them when your code is compiled. Calls into the JDK can be covered too, using
+contracts for common classes that are tested against the real JDK but not proved. Below that, we trust the
+Groovy compiler and the JVM, as nearly all JVM software does. A proof could in principle go further, since
+compilers for other languages have been verified, but that isn't what groovy-verify is for.
+
+So a proof here tells you about the logic of your code: for every input the contract allows, the result is
+what the contract says.
+
+What the two projects share is the reason for doing this at all. Rattle's README puts it this way:
+
+> We believe formal verification of programs is a critical technology for enabling the correct and
+> secure development of software when LLMs write most code.
+
+We agree, and groovy-verify comes at the same problem from the other end. It has three aims:
+
+* *Contracts a person can read.* A proof only tells you the code matches its contract. Somebody
+still has to decide whether the contract says the right thing, so it should be short, and written in the
+language the team already uses.
+* *A second check on code that an AI agent may have written.* If an agent writes the method body,
+the reviewer reads the contract and the solver checks the body against it.
+* *A modern option on the JVM.* Java has long had JML, with tools such as OpenJML and KeY.
+groovy-verify aims for the style of Dafny and Verus: contracts as native annotations, proofs found
+automatically, and failures reported as compile errors with an input that shows the problem.
+
+Rattle's small example programs port nicely, and two of them show these aims well. All of the Groovy below
+comes from https://github.com/paulk-asert/groovy-verify/blob/main/examples/rattle.md[the Rattle examples]
+in the groovy-verify repo, where each block is a test case that runs on every build. The Rust originals
+are &copy; Anthropic PBC and used under Rattle's Apache 2.0 licence.
+
+== Bowling night
+
+Rattle's
+https://github.com/anthropics/rattle/tree/main/rattle/tests/first_programs[first programs] are ordinary
+Rust programs, with one line added to mark them as Rattle's Rust dialect. Each gets a verdict without anyone
+writing a contract or a proof. With no contract, the verdict says only that the program is _safe_. In
+the words of its README, "it may panic, run forever or print anything".
+
+One of them, `bowling_night`, scores a night of ten-pin bowling for five teams. Here is its scorer:
+
+[source,rust]
+----
+fn score(rolls: &[u32]) -> Scorecard {
+    let mut card = Scorecard::default();
+    let mut i = 0;
+    for _ in 0..10 {
+        let frame = match (rolls[i], rolls[i + 1]) {
+            (10, _) => Frame::Strike,
+            (a, b) if a + b == 10 => Frame::Spare(a),
+            (a, b) => Frame::Open(a, b),
+        };
+        card.total += match frame {
+            Frame::Strike => 10 + rolls[i + 1] + rolls[i + 2],
+            Frame::Spare(_) => 10 + rolls[i + 2],
+            Frame::Open(a, b) => a + b,
+        };
+        i += if frame == Frame::Strike { 1 } else { 2 };
+        card.frames.push(frame);
+    }
+    card
+}
+----
+
+A strike scores ten plus the next two rolls, and a spare scores ten plus the next one. The last team,
+the Pin Pushers, finish on a spare, and the bonus roll that a spare needs isn't on their sheet. So
+`rolls[i + 2]` reads past the end and the program stops with a panic. Its expected output ends
+right there, before the Pin Pushers get a score. A panic is safe, so the verdict stands. Safety alone
+doesn't mean the program does what you wanted.
+
+=== The Groovy version
+
+groovy-verify has no safety-only mode. Every array index is something it must prove is in bounds.
+So the Groovy version needs a precondition, and we may as well state a postcondition too:
+
+[source,groovy]
+----
+/** Scores ten frames of rolls, padded with zeros to 21. */
+@Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+@Ensures({ result >= 0 && result <= 300 })
+static int score(int[] rolls) {
+    int total = 0
+    int i = 0
+    int frame = 0
+    @Invariant({ 0 <= frame && frame <= 10 && frame <= i && i <= 2 * frame })
+    @Invariant({ 0 <= total && total <= 30 * frame })
+    @Decreases({ 10 - frame })
+    while (frame < 10) {
+        if (rolls[i] == 10) {
+            total = total + 10 + rolls[i + 1] + rolls[i + 2]
+            i = i + 1
+        } else if (rolls[i] + rolls[i + 1] == 10) {
+            total = total + 10 + rolls[i + 2]
+            i = i + 2
+        } else {
+            total = total + rolls[i] + rolls[i + 1]
+            i = i + 2
+        }
+        frame = frame + 1
+    }
+    return total
+}
+----
+
+The class is compiled with `@TypeChecked(extensions = 'verification.VerifyChecker')`, and it compiles.
+That means Z3 has proved, for every array the precondition allows, that no index goes out of bounds, that
+the loop finishes, and that the result is between 0 and 300.
+
+The contract is the part to read carefully, and it is two lines:
+
+* `@Requires`: the sheet has at least 21 rolls, and each roll knocks down between 0 and 10 pins.
+Twenty-one is the most that ten frames can read, so a shorter sheet is padded with zeros.
+* `@Ensures`: the score is between 0 and 300. Every bowler knows a perfect game is 300.
+
+The invariants are the working. The first says a frame uses at most two rolls, so `i` is at most 18
+when the last frame starts and `rolls[i + 2]` is at most `rolls[20]`. The second says each frame adds at
+most 30. A reviewer who trusts the tool doesn't need to check them. If an invariant is wrong or too weak,
+the proof fails, and the build with it. It can't make a false contract pass.
+
+=== One roll short
+
+Twenty rolls are enough for ten open frames, so 20 might look like a reasonable minimum:
+
+[source,groovy]
+----
+@Requires({ rolls.length >= 20 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+----
+
+With that one change the class no longer compiles. Two reads are flagged, the bonus for a strike and the
+bonus for a spare, and each error comes with a sheet that causes it. Here they are, with the
+`counterexample:` lines left out as they repeat the same values:
+
+----
+[Static type checking] - Possible IndexOutOfBoundsException: index may be out of bounds
+    obligation: 0 <= (i + 2) && (i + 2) < rolls.length
+    fails on: score([1, 3, 4, 8, 1, 9, 2, 0, 9, 7, 7, 8, 5, 10, 3, 5, 1, 9, 10, 5] as int[])
+
+[Static type checking] - Possible IndexOutOfBoundsException: index may be out of bounds
+    obligation: 0 <= (i + 2) && (i + 2) < rolls.length
+    fails on: score([4, 0, 3, 5, 2, 4, 7, 6, 5, 6, 0, 6, 0, 8, 7, 9, 0, 2, 1, 9] as int[])
+----
+
+The first sheet has a strike in the tenth frame and the second ends on a spare, `1, 9`. That second one
+is the Pin Pushers' bug, found without running anything. The `fails on:` line is a call you can paste into
+a test.
+
+Look closely at those sheets, though, and you'll see something odd. The second has a frame of 7 and 6,
+which is thirteen pins from a rack of ten. The solver isn't wrong. Our precondition says each _roll_ is
+at most 10 and says nothing about each _frame_. This is the kind of thing a human review is for.
+The proof is sound, but it is a proof about the contract we wrote, and the counterexamples are a handy way
+to see what that contract really allows. Here the weaker precondition does no harm, since the scorer never
+reads out of bounds and never exceeds 300 even for impossible games. Stating "a complete, legal game"
+exactly is harder, because where each frame starts depends on the frames before it.
+
+We can also check that the 300 isn't just a loose bound. If we claim 290 instead, with 29 a frame in the
+invariant, the proof fails with a familiar sheet (the error is trimmed again):
+
+----
+[Static type checking] - Cannot prove loop invariant is preserved by the loop body in score
+    fails on: score([10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 4] as int[])
+----
+
+=== Running it
+
+The contracts are ordinary `groovy-contracts` annotations, so the same class also runs. Here it is
+on the sheets from Rattle's `main`, each padded to 21 rolls:
+
+[source,groovy]
+----
+def sheets = [
+    'Alley Cats'  : [10, 7, 3, 9, 0, 10, 0, 8, 8, 2, 0, 6, 10, 10, 10, 8, 1],
+    'Turkeys'     : [10] * 12,
+    'Slow Rollers': [1, 4, 4, 5, 6, 4, 5, 5, 10, 0, 1, 7, 3, 6, 4, 10, 2, 8, 6],
+    'Pin Pushers' : [8, 1, 10, 6, 2, 7, 3, 4, 4, 9, 0, 10, 5, 3, 2, 6, 9, 1],
+]
+sheets.each { team, rolls ->
+    def padded = (rolls + [0] * 21).take(21) as int[]
+    println "$team: ${Bowling.score(padded)}"
+}
+----
+
+----
+Alley Cats: 167
+Turkeys: 300
+Slow Rollers: 133
+Pin Pushers: 110
+----
+
+The first three match the scores in Rattle's expected output, and the Pin Pushers get 110 instead of a
+panic. (Rattle's other sheet, the Gutter Gang, has the word "five" for a roll and is skipped before scoring.)
+
+The verifier checks `score` itself. It doesn't check a caller it never sees, such as a script or a Java
+class. For those, the contract is still there at runtime. Pass the Pin Pushers' sheet without padding and
+`groovy-contracts` stops the call at the door:
+
+----
+org.apache.groovy.contracts.PreconditionViolation: <groovy.contracts.Requires> Bowling.score([int):int
+
+rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 }
+|     |      |     |
+|     18     false false
+[8, 1, 10, 6, 2, 7, 3, 4, 4, 9, 0, 10, 5, 3, 2, 6, 9, 1]
+----
+
+So one annotation does three jobs: it documents the method, it is proved at compile time, and it guards the
+method at runtime.
+
+== Dekker's lock, the first step
+
+The second example is about threads. Rattle's
+https://github.com/anthropics/rattle/tree/main/rattle/tests/programs/dekker[`dekker`] program runs the
+first step of Dekker's mutual-exclusion algorithm on two real threads. Each thread raises its own flag,
+and then visits a shared counter only if the other thread's flag is down:
+
+[source,rust]
+----
+/// With only release and acquire, both threads could read 0, and so race.
+#[total]
+fn try_to_visit(own: &Flag, other: &Flag, visits: &Visits, ticket: Ticket)
+    requires { ticket ≡ specs.ticket_for own.now other.now visits.now }
+{
+    let Ticket {} = ticket;
+    own.0.store(1, Ordering::SeqCst);
+    if other.0.load(Ordering::SeqCst) == 0 {
+        unsafe { *visits.0.get() += 1 };
+    }
+}
+----
+
+Rattle proves that once both threads have finished there has been at most one visit. It proves this
+about the threads themselves, including the `unsafe` write, under its model of x86 memory. The proofs are
+several files of AnTT. This is Rattle doing what it was built for, and groovy-verify can't follow it there.
+
+What groovy-verify can check is the _protocol_, as a model. This is how Leino models a lock in
+https://leino.science/papers/krml260.pdf[Modeling Concurrency in Dafny]: describe the whole system's state, write an invariant over it, and prove
+one small lemma for each atomic step, saying that the step keeps the invariant. Each thread has a program
+counter: 0 before raising its flag, 1 with the flag raised, 2 after visiting, and 3 after seeing the
+other flag up and leaving.
+
+[source,groovy]
+----
+static boolean valid(int pcA, int pcB, int flagA, int flagB, int visits) {
+    0 <= pcA && pcA <= 3 && 0 <= pcB && pcB <= 3 &&
+    (flagA == 1) == (pcA >= 1) && (flagB == 1) == (pcB >= 1) &&
+    visits == (pcA == 2 ? 1 : 0) + (pcB == 2 ? 1 : 0) &&
+    !(pcA == 2 && pcB == 2)
+}
+
+@Requires({ valid(pcA, pcB, flagA, flagB, visits) })
+@Ensures({ visits <= 1 })
+static void atMostOneVisit(int pcA, int pcB, int flagA, int flagB, int visits) {}
+
+// A raises its flag (B's steps are symmetric).
+@Requires({ valid(pcA, pcB, flagA, flagB, visits) && pcA == 0 &&
+            pcA2 == 1 && flagA2 == 1 && pcB2 == pcB && flagB2 == flagB && visits2 == visits })
+@Ensures({ valid(pcA2, pcB2, flagA2, flagB2, visits2) })
+static void raiseA(int pcA, int pcB, int flagA, int flagB, int visits,
+                   int pcA2, int pcB2, int flagA2, int flagB2, int visits2) {}
+
+// A reads B's flag: down, it visits; up, it leaves.
+@Requires({ valid(pcA, pcB, flagA, flagB, visits) && pcA == 1 &&
+            pcB2 == pcB && flagA2 == flagA && flagB2 == flagB &&
+            (flagB == 0 ? (pcA2 == 2 && visits2 == visits + 1) : (pcA2 == 3 && visits2 == visits)) })
+@Ensures({ valid(pcA2, pcB2, flagA2, flagB2, visits2) })
+static void checkA(int pcA, int pcB, int flagA, int flagB, int visits,
+                   int pcA2, int pcB2, int flagA2, int flagB2, int visits2) {}
+----
+
+The methods have empty bodies. Each one is a lemma: its `@Requires` describes a state and one step from
+it, and its `@Ensures` says the new state is still `valid`. B's two steps are the mirror image, and one
+more lemma says the starting state, both flags down and no visits, is `valid`. All of them compile, so
+`valid` holds in every reachable state, and `atMostOneVisit` says what that buys us.
+
+The interesting lemma is `checkA`. If A sees B's flag down, then B hasn't raised it, so B hasn't visited.
+And when B does look, it will find A's flag already up.
+
+=== Breaking it
+
+A proof is more convincing when a broken version fails. Rattle's broken version weakens the memory
+ordering so that both threads can read a stale 0. Our model has no notion of memory ordering, so that
+variant doesn't port. The one that does is to swap the two steps, so a thread reads the other's flag
+_before_ raising its own. In that model, pc 1 means "saw the other flag down", and the next step raises
+the flag and visits without looking again:
+
+[source,groovy]
+----
+// A, having seen B's flag down at pc 1, raises its own and visits without looking again.
+@Requires({ valid(pcA, pcB, flagA, flagB, visits) && pcA == 1 &&
+            pcA2 == 2 && flagA2 == 1 && pcB2 == pcB && flagB2 == flagB && visits2 == visits + 1 })
+@Ensures({ valid(pcA2, pcB2, flagA2, flagB2, visits2) })
+static void raiseAndVisitA(int pcA, int pcB, int flagA, int flagB, int visits,
+                           int pcA2, int pcB2, int flagA2, int flagB2, int visits2) {}
+----
+
+----
+[Static type checking] - Cannot prove postcondition of raiseAndVisitA holds on this return path
+    ensured: this.valid(pcA2, pcB2, flagA2, flagB2, visits2)
+    counterexample: flagA = 0, flagA2 = 1, flagB = 1, flagB2 = 1, pcA = 1, pcA2 = 2, pcB = 2, pcB2 = 2, visits = 1, visits2 = 2
+    fails on: raiseAndVisitA(1, 2, 0, 1, 1, 2, 2, 1, 1, 2)
+----
+
+The counterexample reads as a story. B is already visiting (`pcB = 2`, `visits = 1`). A looked earlier,
+when B's flag was down, and now walks in as well (`visits2 = 2`).
+
+A failed lemma might only mean our invariant was too weak. To rule that out, here is the bad interleaving
+written out as straight-line code, with the claim that there is at most one visit:
+
+[source,groovy]
+----
+@Ensures({ result <= 1 })
+static int run() {
+    int flagA = 0
+    int flagB = 0
+    int visits = 0
+    boolean aSawDown = flagB == 0      // A checks
+    boolean bSawDown = flagA == 0      // B checks
+    if (bSawDown) { flagB = 1; visits = visits + 1 }   // B raises and visits
+    if (aSawDown) { flagA = 1; visits = visits + 1 }   // A raises and visits
+    return visits
+}
+----
+
+----
+[Static type checking] - Cannot prove postcondition of run holds on this return path
+    ensured: (result <= 1)
+    fails on: run()
+----
+
+=== What the model doesn't say
+
+It is worth being plain about the limits here. This proves a model of the protocol, not Groovy code running
+on threads, and nothing checks that the model matches such code. The model assumes each step is atomic
+and that every thread sees every write at once. And it is only Dekker's first step: a thread that sees
+the other flag up just leaves, where the full lock would back off and try again. groovy-verify has other
+tools for real concurrent code, described in its
+https://github.com/paulk-asert/groovy-verify/blob/main/examples/concurrency.md[concurrency examples],
+but none of them reach what Rattle proves for this program.
+
+== Who reads what
+
+Put the two tools side by side and the difference is one of depth and of who the reader is.
+
+[cols="2,3,3",options="header"]
+|===
+| | Rattle | groovy-verify
+
+| The language
+| A new Rust-like language
+| A practical subset of Groovy, with the standard `groovy-contracts` annotations
+
+| Where the proof ends
+| A model of x86 and Linux, through verified compiler backends
+| The Groovy source, as the verifier models it
+
+| Who finds the proof
+| Written in AnTT, by people or by models
+| The Z3 solver, guided by invariants in the code
+
+| What you have to trust
+| The AnTT checker, the compiler's frontend, and the x86 and Linux model
+| The verifier, Z3, the Groovy compiler and the JVM
+|===
+
+The right-hand column trusts a lot more. That is the price of staying inside an everyday language and
+toolchain, and for some software it is too high a price. If you need assurance down to the instructions,
+you need something like Rattle.
+
+Much of the software written on the JVM has a different problem. The code arrives quickly, more and more of
+it from AI agents, and the people responsible for it need a way to know what it does without reading every
+line. Contracts give them a smaller thing to read. In the bowling example a reviewer reads two lines, and
+the solver checks the twenty beneath them. If an agent wrote those twenty lines, and the invariants
+too, the review is the same. An agent can also be given the compile errors and asked to try again, since a
+failing call is a clear thing to fix.
+
+It doesn't remove the need for judgment. The 7-and-6 frame above shows that a contract can pass and still
+say less than you thought. Review moves from "is this code right?" to "is this what we meant?", which is a
+better question for a person to be answering.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-verify/blob/main/examples/rattle.md[The Rattle examples] in the groovy-verify repo
+* https://github.com/paulk-asert/groovy-verify[groovy-verify]
+* https://github.com/anthropics/rattle[Rattle], with its
+https://github.com/anthropics/rattle/tree/main/rattle/tests/first_programs[first programs] and
+https://github.com/anthropics/rattle/tree/main/rattle/tests/programs/dekker[Dekker example]
+* https://groovy.apache.org/blog/groovy6-formal-methods[Groovy 6 features for formal method advocates]
+* https://groovy.apache.org/blog/groovy-clearsplit[ClearSplit: one verified core, three Groovy 6 apps]
+* https://groovy.apache.org/blog/who-tests-the-tests[Who tests the tests?]
+* K. Rustan M. Leino, https://leino.science/papers/krml260.pdf[Modeling Concurrency in Dafny]
+
+Versions used: groovy-verify at its current `main`, built against a Groovy 6.0.2 snapshot, with Z3 4.14.1.
+
+== Conclusion
+
+Rattle shows how far verification can go: a contract on a function, and a proof that reaches the bytes
+the processor runs. groovy-verify does a smaller job in a more familiar place. The contracts are
+ordinary Groovy annotations, short enough for a person to review. The solver checks the code against them
+when it is compiled, and when it can't, it shows an input that fails. The same annotations then guard the
+code at runtime.
+
+Porting two of Rattle's examples showed both sides. The bowling scorer gained a contract that anyone who
+has bowled can check, and the missing bonus roll turned up as a compile error. Dekker's first step
+could only be proved as a model, where Rattle proves the real threads. Both tools are worth having, and for
+teams on the JVM who want a second check on their code, whoever or whatever wrote it, contracts are a good
+place to start.
+
+.Update history
+****
+*22/Dec/2026*: Initial version
+****
