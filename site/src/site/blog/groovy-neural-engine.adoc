@@ -1,0 +1,230 @@
+= The case of the idle chip: Groovy&reg; on Apple's Neural Engine
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-24T08:00:00+00:00
+:keywords: groovy, apple silicon, neural engine, npu, core ml, onnx runtime, litert-lm, gemma, langchain4j, jupyter, notebook, local ai, energy
+:description: A dog photo and a Sherlock Holmes story, run from a Groovy notebook on a Mac's CPU, GPU and Neural Engine, timing each and measuring the energy used.
+
+== Introduction
+
+> [blue]#Every Apple silicon Mac has a chip built for neural networks, and most local AI tools leave it idle. In this post we put it to work from a Groovy notebook. It names a dog, solves a Sherlock Holmes mystery, and uses less than a tenth of the GPU's energy both times. We also catch it quietly skipping work.#
+
+image:img/neural_engine_card.png["Two panels. For a photo of a Samoyed, the CPU uses 166 millijoules, the GPU 57 and the Neural Engine 5. For a Sherlock Holmes story, the GPU takes 11 seconds and 327 joules, and the Neural Engine 6.1 seconds and 24 joules", width=800]
+
+An Apple silicon Mac can run a neural network in three places: the CPU, the GPU and the Neural Engine.
+Most tools for running language models locally use the GPU. Then, on December 17, Google
+https://developers.googleblog.com/run-gemma-4-faster-on-desktop-with-new-litert-accelerators/[ran its Gemma 4 model on the Neural Engine]
+and reported summarizing a long document 1.5 times faster than on the GPU, with 13.2 times less energy.
+Kudos to Pawel Bulowski, who gave us the idea for this post. His https://www.linkedin.com/posts/pawel-bulowski-ai-agents_theres-a-chip-in-every-m-series-macbook-activity-7541170806546935810-IAjb[LinkedIn post]
+explains neatly why: the Neural Engine is the slower writer, but a much faster reader.
+
+Those are big claims for a chip that many of us already own, so let's investigate.
+Our earlier posts reached the GPU with link:groovy-tornadovm.html[TornadoVM] and link:groovy-butterflies.html[jitNN], but
+they can't help here. They generate code for the GPU, while Apple only opens the
+Neural Engine to programs through its own frameworks, such as Core ML and Core AI. So we'll use two libraries that
+sit on top of those: https://onnxruntime.ai/[ONNX Runtime] for the photo and
+https://github.com/google-ai-edge/LiteRT-LM[LiteRT-LM] for the story.
+
+image:img/neural_engine_routes.png["Diagram of the routes from a Groovy notebook to the three chips. The photo goes to ONNX Runtime, which uses the CPU directly, or the CPU, GPU or Neural Engine through Core ML. The story goes through LangChain4j to LiteRT-LM, which reaches the GPU through Metal and the Neural Engine through Core AI", width=800]
+
+The code is from the https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/neural-engine.ipynb[neural-engine notebook]
+in link:groovy-jupyter.html[groovy-jupyter]. We ran it with Groovy 6.0.2 on an M4 Pro Mac mini with macOS 27.3.1.
+
+== Exhibit A: a dog
+
+Our first model is ResNet-50, a classic image classifier that tells 1,000 kinds of thing apart.
+ONNX Runtime has a Java API, so one `@Grab` is all the setup we need. Its Core ML support has an
+option, `MLComputeUnits`, that says which chips may be used:
+
+[source,groovy]
+----
+open = { File model, Map coreML = null, Map sizes = [N: 1] ->
+    def options = new OrtSession.SessionOptions()
+    options.sessionLogLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
+    sizes.each { name, size -> options.setSymbolicDimensionValue(name, size) }
+    if (coreML) options.addCoreML(coreML.collectEntries { k, v -> [k, v as String] } + [RequireStaticInputShapes: '1'])
+    env.createSession(model.path, options)
+}
+----
+
+That makes our line-up of suspects a map:
+
+[source,groovy]
+----
+racers = [
+    'ONNX Runtime, CPU'    : open(resnet),
+    'Core ML, CPU'         : open(resnet, [ModelFormat: 'NeuralNetwork', MLComputeUnits: 'CPUOnly']),
+    'Core ML, GPU'         : open(resnet, [ModelFormat: 'NeuralNetwork', MLComputeUnits: 'CPUAndGPU']),
+    'Core ML, Neural Engine': open(resnet, [ModelFormat: 'NeuralNetwork', MLComputeUnits: 'CPUAndNeuralEngine']),
+]
+results = racers.collect { name, session -> row(name, session) }
+----
+
+The `row` closure, in the notebook, shows each one the same photo over and over for two seconds. For the energy, a small script
+logs the output of Apple's `powermetrics` tool while the notebook runs, and we add up the CPU, GPU and Neural Engine power:
+
+[cols="<3,>1,>1,>1,>1,>1,<1",options="header",width=100%]
+|===
+|on |ms each |CPU W |GPU W |Neural Engine W |mJ each |16-bit scores
+|ONNX Runtime, CPU |9.03 |18.3 |0.0 |0.0 |166.0 |false
+|Core ML, CPU |9.85 |8.5 |0.1 |0.0 |83.9 |false
+|Core ML, GPU |4.10 |0.8 |13.1 |0.0 |56.7 |false
+|Core ML, Neural Engine |1.15 |0.7 |0.1 |3.3 |4.8 |true
+|===
+
+All four agree that the dog is a Samoyed. The Neural Engine gets there 3.6 times faster than the GPU,
+with about a twelfth of the energy.
+
+== The curious incident of the chip that did nothing
+
+What's that last column for? It's our fingerprint test.
+The Neural Engine calculates with 16-bit numbers, while the other three here use 32-bit ones. If all 1,000 scores happen to be
+numbers that fit exactly into 16 bits, we know who did the work. Since JDK 20, that's a one-liner:
+
+[source,groovy]
+----
+all16bit = { session -> scores(session, photoInput).every { Float.float16ToFloat(Float.floatToFloat16(it)) == it } }
+----
+
+It earns its keep when we make one innocent-looking change, asking for Core ML's newer `MLProgram` model format:
+
+[source,groovy]
+----
+fallback = open(resnet, [ModelFormat: 'MLProgram', MLComputeUnits: 'CPUAndNeuralEngine'])
+[row('asked for the Neural Engine', fallback)]
+----
+
+[cols="<3,>1,>1,>1,>1,>1,<1",options="header",width=100%]
+|===
+|on |ms each |CPU W |GPU W |Neural Engine W |mJ each |16-bit scores
+|asked for the Neural Engine |8.59 |6.0 |0.0 |0.0 |51.8 |false
+|===
+
+There's no error, and it still sees a Samoyed. But it takes about as long as the CPU, the fingerprint has gone, and the Neural Engine
+drew no power at all. Like the dog that didn't bark in the night-time, the clue is what _didn't_ happen.
+
+`CPUAndNeuralEngine` _allows_ Core ML to use the Neural Engine. It doesn't promise that it will.
+The likely reason here is that the newer format keeps the model's 32-bit numbers, where the older one lets Core ML shorten them.
+Whatever the cause, the lesson is the same: measure; don't trust the setting.
+
+== Exhibit B: a snake
+
+Now for something wordier. We'll give a language model all of Arthur Conan Doyle's _The Adventure of the Speckled Band_,
+9,812 words from https://www.gutenberg.org/ebooks/1661[Project Gutenberg], and ask whodunit.
+If you haven't read it, *spoilers follow* (though you've had since 1892).
+
+The model is Gemma 4 E2B. LiteRT-LM's command-line tool includes a server that speaks OpenAI's
+protocol, so https://github.com/langchain4j/langchain4j[LangChain4j] can talk to it like any other. We run two servers, one for each chip:
+
+[source,groovy]
+----
+gemma = [GPU: ['gemma-gpu', 9380], 'Neural Engine': ['gemma-ane', 9379]].collectEntries { chip, server ->
+    def (name, port) = server
+    [chip, OpenAiStreamingChatModel.builder().baseUrl("http://localhost:$port/v1").apiKey('none')
+        .modelName(name).temperature(0d).timeout(Duration.ofMinutes(10)).build()]
+}
+----
+
+This part needs macOS 27, some nightly Python packages and a 6 GB download. The notebook has the steps.
+Be patient with the first question to the Neural Engine, as macOS spends two or three minutes compiling the model for your chip.
+
+The notebook's `ask` closure streams the answer, noting when the first word arrives. Then we pose the question:
+
+[source,groovy]
+----
+prompt = "Here is a story.\n\n$story\n\nIn about 100 words: who did it, how, and how did Holmes work it out?" as String
+answers = gemma.keySet().collectEntries { chip -> [chip, ask(chip, prompt)] }
+----
+
+[cols="<2,>1,>1,>1,>1,>1,>1,>1",options="header",width=100%]
+|===
+|on |tokens read |tokens written |first word (s) |finished (s) |reads/s |writes/s |joules
+|GPU |14402 |101 |9.70 |11.03 |1484 |75.3 |327
+|Neural Engine |14402 |108 |3.73 |6.10 |3860 |45.1 |24
+|===
+
+The Neural Engine had finished its whole answer before the GPU had written a word. It took 24 joules against the GPU's 327,
+over 13 times less. That's close to Google's figure, though the two aren't measured quite the same way: ours includes the power the
+chip uses when idle, and theirs doesn't.
+
+Here's that run again in real time. The notebook only times the first word and the finish, so the steady speeds in between are our simplification:
+
+image:img/neural_engine_race.gif["Animation of the GPU above the Neural Engine, each reading the story as a stream of blue squares and then writing its answer. The Neural Engine starts writing after 3.7 seconds and finishes after 6.1, using 24 joules, while the GPU is still reading. The GPU starts writing after 9.7 seconds and finishes after 11.0, using 327 joules", width=800]
+
+=== But did it solve the case?
+
+Here's what the Neural Engine deduced:
+
+> The story concludes with Sherlock Holmes deducing that Dr. Grimesby Roylott's death was caused by a venomous snake, likely a swamp adder, which he had trained to enter the room through a small ventilator and descend a rope to bite the victim. Holmes realized the clues—the bell-rope, the milk saucer, the safe, and the dying allusion to a "speckled band"—pointed to this sinister plan. He concluded that the doctor was indirectly responsible for the death by his manipulation of the dangerous animal.
+
+It has the right culprit, the right snake and most of the right clues. The ending is muddled, though. The snake turned on the doctor after
+Holmes drove it back through the ventilator, and it's Holmes who calls himself indirectly responsible. The doctor's first victim, his
+stepdaughter Julia, isn't mentioned at all.
+
+The GPU's answer is much the same, muddle included. That's down to the small model, not the chip. More Watson than Holmes, perhaps.
+
+== Which chip should get the job?
+
+Look at the last few columns again. The Neural Engine reads 2.6 times faster than the GPU, but the GPU writes 1.7 times
+faster than the Neural Engine. Our question was nearly all reading, which suited the Neural Engine. How long does an answer need to be before the
+GPU catches up? With both speeds for both chips, that's a line of arithmetic:
+
+[source,groovy]
+----
+speeds = answers.collectEntries { chip, a -> [chip, [reads: a.read / a.wait, writes: (a.wrote - 1) / (a.total - a.wait)]] }
+gpu = speeds.GPU; ane = speeds['Neural Engine']
+crossover = { read -> read * (1 / gpu.reads - 1 / ane.reads) / (1 / ane.writes - 1 / gpu.writes) }
+[500, 4000, 16000, 30000].collect { ['tokens to read': it, 'GPU wins after writing': crossover(it).round() as int] }
+----
+
+[cols=">1,>1",options="header",width=50%]
+|===
+|tokens to read |GPU wins after writing
+|500 |23
+|4000 |187
+|16000 |746
+|30000 |1399
+|===
+
+For our story, the lines cross at a little under 700 tokens. In the notebook, a slider lets you change the length of the prompt and watch
+the crossing point move:
+
+image:img/neural_engine_crossover.png["Line chart of seconds against tokens written, for a 14,402 token prompt. The Neural Engine starts lower, at about 4 seconds against the GPU's 10, but climbs faster, and the lines cross at a little under 700 tokens", width=665]
+
+Pawel did the same sum with Google's numbers for a 16,000 token document, and got about 460 tokens. We get 746 for that length,
+as the GPU took longer to do its reading in our run.
+
+This assumes each chip keeps the same speed whatever the length, so treat it as a guide:
+
+* *Long document, short answer*: the Neural Engine. Think of summarizing, classifying, or pulling facts out of a report.
+* *Short question, long answer*: the GPU, if speed is what matters. Think of chatting, or drafting a document.
+* *Running on battery, or the GPU is busy*: the Neural Engine is worth a look, even if you wait a little longer.
+
+== Caveats
+
+* These are single runs on one Mac. Expect your numbers to differ.
+* The power figures are `powermetrics` estimates for the CPU, GPU and Neural Engine, and not for the whole computer.
+* The race between chips is also a race between software. A different GPU library might do better, or worse, than the ones here.
+* The packages that run Gemma on the Neural Engine are nightly builds, so details may change.
+
+== Conclusion
+
+The idle chip turns out to be rather good at its job. It classified photos 3.6 times faster than the GPU and
+read a detective story 2.6 times faster, using less than a tenth of the energy each time. It's not the answer to everything,
+as the GPU is still the faster writer, and it can sit out the work without telling you.
+
+From Groovy, none of this took any native code: a `@Grab` for each library, a map of contenders, and a few closures to
+time them. And when the settings said one thing and the numbers said another, a notebook was a good place to do the detective work.
+If you have an Apple silicon Mac, give it a try, and let us know what your idle chip can do!
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/neural-engine.ipynb[The neural-engine notebook], and
+  https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/ane/watts.sh[the script that logs the power used]
+* https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter]
+* https://developers.googleblog.com/run-gemma-4-faster-on-desktop-with-new-litert-accelerators/[Run Gemma 4 faster on desktop with new LiteRT accelerators]
+* https://www.linkedin.com/posts/pawel-bulowski-ai-agents_theres-a-chip-in-every-m-series-macbook-activity-7541170806546935810-IAjb[Pawel Bulowski's post] on LinkedIn
+* https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html[ONNX Runtime's Core ML support]
+* https://github.com/google-ai-edge/LiteRT-LM[LiteRT-LM] and https://github.com/langchain4j/langchain4j[LangChain4j]
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
+* link:groovy-tornadovm.html[Running Groovy on the GPU with TornadoVM]
+* link:groovy-butterflies.html[Butterflies from noise: a diffusion model in Groovy]
