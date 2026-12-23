@@ -391,8 +391,8 @@ solver could not decide. Either way the class doesn't compile.
 
 We also let groovy-verify's mutation harness loose on both versions. It makes small changes to the scorer,
 such as flipping a test or dropping a line, and asks whether the contract still accepts the result. With the
-300 limit, 32 of 66 changed scorers still compiled, among them one that scores an all-gutter game as 100.
-With the exact contract, none of 134 did.
+300 limit, 32 of 66 changed scorers still compiled, and each of the 32 gets some legal sheet wrong; one of
+them scores an all-gutter game as 100. With the exact contract, none of 134 did.
 
 The trust is where it was. Rattle's exact verdict covers the machine code. Ours covers the Groovy source.
 
