@@ -1,6 +1,6 @@
 = The case of the idle chip: Groovy&reg; on Apple's Neural Engine
 Paul King <paulk-asert|PMC_Member>
-:revdate: 2026-12-24T08:00:00+00:00
+:revdate: 2026-12-23T08:00:00+00:00
 :keywords: groovy, apple silicon, neural engine, npu, core ml, onnx runtime, litert-lm, gemma, langchain4j, jupyter, notebook, local ai, energy
 :description: A dog photo and a Sherlock Holmes story, run from a Groovy notebook on a Mac's CPU, GPU and Neural Engine, timing each and measuring the energy used.
 
