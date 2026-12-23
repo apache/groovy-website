@@ -226,6 +226,12 @@ ecosystem {
         logo 'img/ecosystem/micronaut.png'
     }
 
+    project('GroovES') {
+        description 'GroovES transpiles Groovy 5 and 6 to modern JavaScript, so Groovy code can run in a browser. The output carries the Groovy methods it uses and a source map back to the Groovy source.'
+        url 'https://grooves.dymi.co/'
+        logo 'img/ecosystem/grooves.png'
+    }
+
 }
 
 allEvents {
