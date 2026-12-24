@@ -236,6 +236,7 @@ ecosystem {
 
 allEvents {
     // Note that the event image should be 257x180 to look nice
+/*
     event('Community over Code Glasgow 2026') {
         location 'Glasgow, UK'
         date 'October 11-14, 2026'
@@ -248,6 +249,7 @@ allEvents {
             </p>
         '''
     }
+*/
 }
 
 books {
