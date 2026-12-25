@@ -150,6 +150,11 @@ Here's that run again in real time. The notebook only times the first word and t
 
 image:img/neural_engine_race.gif["Animation of the GPU above the Neural Engine, each reading the story as a stream of blue squares and then writing its answer. The Neural Engine starts writing after 3.7 seconds and finishes after 6.1, using 24 joules, while the GPU is still reading. The GPU starts writing after 9.7 seconds and finishes after 11.0, using 327 joules", width=800]
 
+You can also catch each chip in the act. These are captures from the small screen on my docking station, taken while running the story again.
+They're moments rather than averages, and the GPU is never quite idle, since it's also drawing the Mac's screen:
+
+image:img/neural_engine_dock.png["Two system monitor cards. With Gemma 4 on the GPU, the GPU is at 99% and the Neural Engine at 0%, drawing 0.0 watts. With Gemma 4 on the Neural Engine, the Neural Engine is at 85%, drawing 1.8 watts, and the GPU is at 12%", width=800]
+
 === But did it solve the case?
 
 Here's what the Neural Engine deduced:
@@ -204,6 +209,7 @@ This assumes each chip keeps the same speed whatever the length, so treat it as 
 * These are single runs on one Mac. Expect your numbers to differ.
 * The power figures are `powermetrics` estimates for the CPU, GPU and Neural Engine, and not for the whole computer.
 * The race between chips is also a race between software. A different GPU library might do better, or worse, than the ones here.
+  For the story, the two chips also use different builds of Gemma (2.5 GB for the GPU, 3.2 GB for the Neural Engine), which may be quantized differently.
 * The packages that run Gemma on the Neural Engine are nightly builds, so details may change.
 
 == Conclusion
