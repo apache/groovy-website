@@ -130,6 +130,8 @@ tasks.register('generateSearchIndex') {
 
 tasks.register('checkDeadLinks', JavaExec) {
     dependsOn generateSearchIndex
+    // Dead links are only reported, they never stop a publish, so don't hold one up.
+    mustRunAfter 'publishWebsite'
     description = 'Checks for dead links in the generated Groovy website'
 
     ext.outputDir = layout.buildDirectory.dir('reports')
@@ -163,7 +165,7 @@ tasks.register('webzip', Zip) {
 
 // Creates a new commit on asf-site branch
 tasks.register('commitWebsite') {
-    dependsOn webzip
+    dependsOn generateSearchIndex
     def skipClone = project.hasProperty('skipClone')
     doLast {
         assert grgitClass : "git repository not found?"
@@ -234,6 +236,7 @@ interface InjectedExecOps {
  */
 tasks.register('publishWebsite') {
     dependsOn commitWebsite
+    finalizedBy webzip // includes the dead links report
     def injected = project.objects.newInstance(InjectedExecOps)
     doLast {
         assert grgit : "git repository not found?"
