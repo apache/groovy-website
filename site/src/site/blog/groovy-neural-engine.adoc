@@ -26,7 +26,7 @@ https://github.com/google-ai-edge/LiteRT-LM[LiteRT-LM] for the story.
 
 image:img/neural_engine_routes.png["Diagram of the routes from a Groovy notebook to the three chips. The photo goes to ONNX Runtime, which uses the CPU directly, or the CPU, GPU or Neural Engine through Core ML. The story goes through LangChain4j to LiteRT-LM, which reaches the GPU through Metal and the Neural Engine through Core AI", width=800]
 
-The code is from the https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/neural-engine.ipynb[neural-engine notebook]
+The code is from the https://github.com/paulk-asert/groovy-jupyter/blob/d714f7405cc6f2430bfb7ae1912e895a691176bb/notebooks/neural-engine.ipynb[neural-engine notebook]
 in link:groovy-jupyter.html[groovy-jupyter]. We ran it with Groovy 6.0.2 on an M4 Pro Mac mini with macOS 27.3.1.
 
 == Exhibit A: a dog
@@ -224,7 +224,7 @@ If you have an Apple silicon Mac, give it a try, and let us know what your idle 
 
 == Further information
 
-* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/neural-engine.ipynb[The neural-engine notebook], and
+* https://github.com/paulk-asert/groovy-jupyter/blob/d714f7405cc6f2430bfb7ae1912e895a691176bb/notebooks/neural-engine.ipynb[The neural-engine notebook], and
   https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/ane/watts.sh[the script that logs the power used]
 * https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter]
 * https://developers.googleblog.com/run-gemma-4-faster-on-desktop-with-new-litert-accelerators/[Run Gemma 4 faster on desktop with new LiteRT accelerators]
