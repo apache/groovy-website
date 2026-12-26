@@ -11,11 +11,13 @@ modelTypes = {
 
 title = doc.structuredDoctitle.combined
 def metas = [:]
+// Asciidoctor has already escaped these and the template engine escapes attributes too
+def unescape = { it.toString().replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&') }
 if (doc.attributes.keywords) {
-    metas.keywords = doc.attributes.keywords
+    metas.keywords = unescape(doc.attributes.keywords)
 }
 if (doc.attributes.description) {
-    metas.description = doc.attributes.description
+    metas.description = unescape(doc.attributes.description)
 }
 
 layout 'layouts/main.groovy', true,

@@ -46,7 +46,7 @@ layout 'layouts/main.groovy', true,
                             }
                             def linkVersionToDownload = distributions.collect { it.packages }.flatten().find { it.stable }.version
                             button(id: 'big-download-button', type: 'button', class: 'btn btn-default',
-                                    title: "Download Apache Groovy&reg; ${linkVersionToDownload} binary zip\nSee below for verification information",
+                                    title: "Download Apache Groovy\u00ae ${linkVersionToDownload} binary zip\nSee below for verification information",
                                     onclick: "window.location.href=\"https://groovy.jfrog.io/artifactory/dist-release-local/groovy-zips/apache-groovy-sdk-${linkVersionToDownload}.zip\"") {
                                 i(class: 'fa-classic fa-solid fa-download') {}
                                 yield " Download ${linkVersionToDownload}"
