@@ -1,3 +1,5 @@
+import generator.SiteGenerator
+
 layout 'layouts/main.groovy', true,
         pageTitle: "The Apache Groovy programming language - GEPs",
         mainContent: contents {
@@ -38,15 +40,26 @@ layout 'layouts/main.groovy', true,
                                     }
                                 }
                             }
-                            p 'In addition, smaller GEPs are tracked as issues in Jira:'
-                            ul {
-                                new groovy.json.JsonSlurper().parse("$JIRA_SERVER/rest/api/2/search?jql=(labels=GEP%20or%20component=GEP)%20and%20project=GROOVY%20order%20by%20key%20desc&fields=summary,status&maxResults=100".toURL()).issues.each { gep ->
-                                    li {
-                                        a(href: "$JIRA_SERVER/browse/$gep.key", "$gep.key: $gep.fields.summary")
-                                        if (gep.fields.status?.statusCategory?.key != 'done') {
-                                            yield ' (open)'
+                            def jql = '(labels=GEP%20or%20component=GEP)%20and%20project=GROOVY%20order%20by%20key%20desc'
+                            def jiraGeps = SiteGenerator.fetchJson("$JIRA_SERVER/rest/api/2/search?jql=$jql&fields=summary,status&maxResults=100")
+                            if (jiraGeps) {
+                                p 'In addition, smaller GEPs are tracked as issues in Jira:'
+                                ul {
+                                    jiraGeps.issues.each { gep ->
+                                        li {
+                                            a(href: "$JIRA_SERVER/browse/$gep.key", "$gep.key: $gep.fields.summary")
+                                            if (gep.fields.status?.statusCategory?.key != 'done') {
+                                                yield ' (open)'
+                                            }
                                         }
                                     }
+                                }
+                            } else {
+                                // Jira couldn't be reached, but that shouldn't stop the site from being published
+                                p {
+                                    yield 'In addition, smaller GEPs are '
+                                    a(href: "$JIRA_SERVER/issues/?jql=$jql", 'tracked as issues in Jira')
+                                    yield '.'
                                 }
                             }
                         }

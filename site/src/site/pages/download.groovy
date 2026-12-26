@@ -138,7 +138,7 @@ layout 'layouts/main.groovy', true,
                                     def findUrl = { String type, String area, v, String ext, boolean preferPermalink ->
                                         def u = preferPermalink ? archiveExtUrl(type, area, v, ext) : distExtUrl(type, area, v, ext)
                                         if (!SiteGenerator.exists(u)) {
-                                            println "WARNING: URL $u does not yet exist!"
+                                            println "WARNING: URL $u does not yet exist or could not be checked!"
                                         }
                                         u
                                     }

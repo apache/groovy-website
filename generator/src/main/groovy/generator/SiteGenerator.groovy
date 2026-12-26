@@ -19,6 +19,8 @@
 package generator
 
 import groovy.io.FileType
+import groovy.json.JsonException
+import groovy.json.JsonSlurper
 import groovy.text.markup.MarkupTemplateEngine
 import groovy.text.markup.TemplateConfiguration
 import groovy.transform.CompileDynamic
@@ -488,13 +490,42 @@ class SiteGenerator {
         parts
     }
 
+    /**
+     * Fetches JSON from the given URL, retrying since network problems are often short-lived.
+     *
+     * @return the parsed JSON or null if it couldn't be fetched
+     */
+    static Object fetchJson(String u) {
+        int maxAttempts = 3
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                def connection = new URL(u).openConnection()
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 20_000
+                return connection.inputStream.withCloseable { new JsonSlurper().parse(it, 'UTF-8') }
+            } catch (IOException | JsonException e) {
+                println "WARNING: Attempt $attempt of $maxAttempts to fetch $u failed: ${e.toString().readLines().first()}"
+                if (attempt < maxAttempts) sleep(attempt * 2_000)
+            }
+        }
+        null
+    }
+
     static boolean exists(String u) {
         def url = new URL(u)
         HttpURLConnection.setFollowRedirects(false)
         HttpURLConnection connection = (HttpURLConnection) url.openConnection()
         connection.setRequestMethod("HEAD")
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 10_000
         // pretend to be a browser to keep fussy websites a little happier
         connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows; U; Windows NT 6.0; en-US; rv:1.9.1.2) Gecko/20090729 Firefox/3.5.2 (.NET CLR 3.5.30729)")
-        return connection.responseCode == HttpURLConnection.HTTP_OK
+        try {
+            return connection.responseCode == HttpURLConnection.HTTP_OK
+        } catch (IOException e) {
+            // a network problem shouldn't stop the site from being published
+            println "WARNING: Unable to check URL $u: $e"
+            return false
+        }
     }
 }
