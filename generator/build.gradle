@@ -32,6 +32,7 @@ ext.asciidoctorDiagramPlantuml='1.2026.2'
 
 dependencies {
     implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-http-builder:$groovyVersion"
     implementation "org.apache.groovy:groovy-json:$groovyVersion"
     implementation "org.apache.groovy:groovy-templates:$groovyVersion"
     implementation "org.apache.groovy:groovy-xml:$groovyVersion"

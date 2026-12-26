@@ -31,7 +31,7 @@ html {
                 h3 { a(href:page,page) }
                 ul {
                     links.each { link ->
-                        li("At line ${link.line}, dead link to ${link.link}")
+                        li { yield "At line ${link.line}, dead link to ${link.link} (${link.reason})" }
                     }
                 }
             }

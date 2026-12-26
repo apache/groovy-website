@@ -17,12 +17,8 @@
  *  under the License.
  */
 
-import groovy.text.markup.MarkupTemplateEngine
-import groovy.text.markup.TemplateConfiguration
-import org.gradle.internal.logging.ConsoleRenderer
 import util.CssFilter
 import util.JsFilter
-import util.CheckLinks
 
 import javax.inject.Inject
 
@@ -34,18 +30,6 @@ plugins {
 ext.watchmode = project.hasProperty('watchmode') ? project.getProperty('watchmode') : 'false'
 
 def grgitClass = org.ajoberstar.grgit.Grgit
-// a collection of links which have either been validated or are dummy links
-def excludeFromChecks = [
-    'http://issues.apache.org/jira',
-    'https://issues.apache.org/jira',
-    'target.html',
-    'foo.html',
-    'mystyle.css',
-    '-unreleased.html',   // changelog placeholders generated during a Groovy release
-    'http://www.acme.com/cars',
-    'http://localhost:8080/groovy/hello.groovy'
-]
-
 def commitedChanges = false
 def gitboxUrl = project.findProperty('gitPublishRemote') ?: 'https://gitbox.apache.org/repos/asf/groovy-dev-site.git'
 def stagingDevSite = project.layout.buildDirectory.dir('staging-dev-site').get().asFile
@@ -144,47 +128,22 @@ tasks.register('generateSearchIndex') {
     }
 }
 
-tasks.register('checkDeadLinks') {
+tasks.register('checkDeadLinks', JavaExec) {
     dependsOn generateSearchIndex
     description = 'Checks for dead links in the generated Groovy website'
 
-    ext.outputDir = project.layout.buildDirectory.dir('reports').get().asFile
-    def reportFile = file("$outputDir/deadlinks.html")
+    ext.outputDir = layout.buildDirectory.dir('reports')
+    def reportFile = layout.buildDirectory.file('reports/deadlinks.html')
 
     inputs.files fileTree(generateSite.outputDir)
     outputs.file reportFile
 
-    doLast {
-        def baseDir = generateSite.outputDir.get().asFile
-        // The user site is deployed alongside this one, so resolve cross-site links
-        // against its build output too (when available) to avoid false positives.
-        def siblingSite = file('../site-user/build/site')
-        def additionalRoots = siblingSite.directory ? [siblingSite] : []
-        def checkLinks = new CheckLinks(baseDir: baseDir,
-                additionalRoots: additionalRoots,
-                excludeFromChecks: excludeFromChecks,
-                logger: logger)
-
-        file(baseDir).eachFileRecurse {
-            if (it.name.endsWith('.html')) {
-                checkLinks.checkPage(it)
-            }
-        }
-
-        outputDir.mkdirs()
-        def tplConf = new TemplateConfiguration()
-        tplConf.with {
-            autoIndent = true
-            autoNewLine = true
-        }
-        def tplEngine = new MarkupTemplateEngine(this.class.classLoader, file('../site/gradle/templates'), tplConf)
-
-        def report = tplEngine.createTemplateByPath("deadlinks.groovy").make(deadLinks: checkLinks.deadLinks).toString()
-
-        reportFile.write(report, 'utf-8')
-        def reportURL = new ConsoleRenderer().asClickableFileUrl(reportFile)
-        logger.lifecycle "Dead links report written at $reportURL"
-    }
+    classpath = project(':generator').sourceSets.main.runtimeClasspath
+    mainClass = 'generator.CheckLinks'
+    // The user site is deployed alongside this one, so resolve cross-site links
+    // against its build output too (when available) to avoid false positives.
+    args = [generateSite.outputDir.get().asFile, file('../site-user/build/site'),
+            file('../site/gradle/templates'), reportFile.get().asFile]
 }
 
 tasks.register('webzip', Zip) {
