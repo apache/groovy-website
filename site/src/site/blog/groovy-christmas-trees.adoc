@@ -1,0 +1,444 @@
+= Which Bit of Science is the Most Christmas Tree? Image Judging with Groovy&reg; and jitNN
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-30T08:00:00+00:00
+:draft: true
+:keywords: groovy, jitnn, onnx, clip, resnet, zero-shot, image classification, jupyter, groovy-jupyter, machine learning, deep learning, christmas
+:description: Nebulae, worms, crystals and cells that look like Christmas trees, ranked by three judges in Groovy: geometry, CLIP and ResNet-50 run with jitNN.
+
+== Introduction
+
+> [blue]#Every December, science finds Christmas trees in unlikely places. In this post, three judges written in Groovy rank them: one that measures triangles and greenness, and two neural networks, CLIP and ResNet-50, imported from ONNX files and run with jitNN.#
+
+image:img/christmas_trees_hero.png["Which bit of science is the most Christmas tree? Three of the entrants, NASA's Christmas Tree Cluster, fluorescent cells in the shape of a tree and a child's drawing, beside a leaderboard of ranks from three judges: geometry, CLIP and ResNet-50. The cells rank 3, 5 and 2 and the cluster 10, 13 and 16", width=800]
+
+Search for science that looks like a Christmas tree and you'll find plenty: the
+https://chandra.harvard.edu/photo/2023/ngc2264/[Christmas Tree Cluster] of young stars, Christmas tree worms on
+coral reefs, the branching https://en.wikipedia.org/wiki/Lichtenberg_figure[Lichtenberg figures] left by an
+electrical discharge in acrylic, crystals that grow as dendrites, and an award-winning
+https://focalplane.biologists.com/2023/01/18/scottish-microscopy-societys-christmas-cracker-winner/[microscope image of cells]
+by Dr Jamie Whitelaw called _Cells Actin like a Xmas Tree_.
+
+They can't all be the most like a Christmas tree, so we hold a contest. Each entrant is a picture, and three
+judges score it:
+
+* *Geometry* uses no machine learning. It measures what a child would draw: a green triangle with baubles.
+* https://github.com/openai/CLIP[*CLIP*] puts pictures and sentences in the same space, so we can ask how close
+a picture is to the words "a Christmas tree".
+* https://arxiv.org/abs/1512.03385[*ResNet-50*] names 1,000 kinds of thing. A Christmas tree isn't one of them,
+so we ask how close a picture is to photos of real trees.
+
+Both networks are published as https://onnx.ai/[ONNX] files.
+https://github.com/beestream-ai/jitNN[jitNN], which we used in the
+link:groovy-jupyter.html[groovy-jupyter] and link:groovy-butterflies.html[butterflies] posts, imports them and runs them on its
+own kernels, here on the CPU.
+
+The code is a
+https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/christmas-trees.ipynb[notebook] for
+link:groovy-jupyter.html[groovy-jupyter], which you can run to enter pictures of your own.
+The examples were run with Groovy 6.0.2, jitNN 0.3.0 and JDK 25.
+
+== The entrants
+
+There are nine science entrants and eight controls to keep the judges honest: a real Christmas tree, an
+undecorated spruce, a traffic cone, romanesco, broccoli, a child's drawing of a tree and a plain green triangle.
+The pictures are downloaded from their sources when the notebook runs, and credited at the end of this post.
+
+image:img/christmas_trees_entrants.png["Seventeen pictures in a grid: two views of the NGC 2264 star cluster, Christmas tree worms, Lichtenberg figures, dendrites, an oil-well valve assembly, fluorescent cells in the shape of a tree, a real Christmas tree, a spruce, a traffic cone, romanesco, broccoli, a drawing of a tree, a green triangle and a computer-grown dendrite", width=800]
+
+Three entrants are made in the notebook. One of them is science: a _dendrite_ is a crystal that grows in
+branches, as frost does on a window.
+https://en.wikipedia.org/wiki/Diffusion-limited_aggregation[Diffusion-limited aggregation] grows one in a few lines.
+Start with a seed, let particles wander at random, and have each stick where it first touches the crystal:
+
+[source,groovy]
+----
+stuck[n - 1][n.intdiv(2)] = true            // the seed, in the middle of the bottom edge
+for (p in 1..particles) {
+    int x = random.nextInt(n), y = highest - 5    // release each particle just above the crystal
+    while (true) {
+        switch (random.nextInt(4)) {
+            case 0: x++; break
+            case 1: x--; break
+            case 2: y++; break
+            default: y--
+        }
+        x = (x + n) % n
+        y = Math.min(n - 1, Math.max(highest - 10, y))
+        if ([[1, 0], [-1, 0], [0, 1], [0, -1]].any { dx, dy -> x + dx in 0..<n && y + dy in 0..<n && stuck[y + dy][x + dx] }) {
+            stuck[y][x] = true
+            highest = Math.min(highest, y)
+            break
+        }
+    }
+}
+----
+
+Tips catch more particles than hollows do, so the tips grow and branch. The result is the last picture above.
+
+== Judge 1: geometry
+
+The first judge finds its subject by taking away the background. It takes the median colour around the
+picture's edge as the background, and keeps every pixel that differs enough from it, where "enough" is the threshold
+from https://en.wikipedia.org/wiki/Otsu%27s_method[Otsu's method]. Then it takes five measurements, each from 0 to 1:
+
+[source,groovy]
+----
+WEIGHTS = [triangle: 0.30, taper: 0.20, symmetry: 0.15, green: 0.20, baubles: 0.15]
+----
+
+* *triangle*: how much the subject's silhouette overlaps the triangle that fills its bounding box, point up
+* *taper*: whether rows get wider going down
+* *symmetry*: how much the silhouette overlaps its mirror image
+* *green*: the share of the subject that is green
+* *baubles*: the share that is bright and not green. A tenth is plenty, and much more isn't a tree.
+
+Each is a few lines of counting pixels. The colours, for example:
+
+[source,groovy]
+----
+def c = new Color(sq.getRGB(x, y))
+def (hue, saturation, brightness) = Color.RGBtoHSB(c.red, c.green, c.blue, null)
+if (hue >= 0.19f && hue <= 0.47f && saturation > 0.2f) green++
+else if (saturation > 0.4f && brightness > 0.4f) bright++
+----
+
+Here are the top five and the bottom two of the seventeen:
+
+[cols="3,1,1,1,1,1,1",options="header"]
+|===
+|Entrant |Score |Triangle |Taper |Symmetry |Green |Baubles
+|Green triangle |0.85 |0.99 |1.00 |1.00 |1.00 |0.00
+|Child's drawing |0.80 |0.74 |0.58 |0.96 |0.90 |0.91
+|Cells |0.73 |0.71 |0.72 |0.65 |0.66 |0.95
+|Manganese dendrites |0.58 |0.66 |0.87 |0.89 |0.04 |0.44
+|Home-grown dendrite |0.51 |0.51 |0.50 |0.36 |1.00 |0.00
+|NGC 2264 (ESO) |0.20 |0.37 |0.00 |0.62 |0.00 |0.00
+|Real Christmas tree |0.19 |0.26 |0.00 |0.44 |0.01 |0.30
+|===
+
+The triangle and the drawing lead, as they should, and the cells are the best of the science: green, tapered,
+and about a tenth magenta nuclei. The real Christmas tree is last. This is what the judge took each subject to be, with
+the rest greyed out and the ideal triangle in white:
+
+image:img/christmas_trees_seen.png["The seventeen pictures with their backgrounds greyed out and a white triangle over each subject. The drawing, the triangle and the cells fill their triangles; the photo of the real tree keeps only scraps of curtain and carpet", width=800]
+
+A subject on a plain background comes out cleanly. A tree photographed in a room doesn't. The edge of that
+photo is curtains and carpet, there is no single background colour to take away, and the judge ends up measuring
+the room. Finding the tree in a photo takes a judge that has seen photos.
+
+== Judge 2: CLIP
+
+CLIP was trained on 400 million pictures with their captions. It has two halves. One turns a picture into 512
+numbers and the other turns a sentence into 512 numbers, such that a picture and a caption that belong together
+point the same way. Nobody has to train it on Christmas trees. We give it the words.
+
+We use the ViT-B/32 model from https://huggingface.co/Xenova/clip-vit-base-patch32[Xenova's ONNX export],
+in its half-precision version, which is 300 MB for the two halves. jitNN's `OnnxSession` loads each:
+
+[source,groovy]
+----
+clipVision = OnnxSession.load(Path.of("$clipDir/vision_model_fp16.onnx"))
+clipText = OnnxSession.load(Path.of("$clipDir/text_model_fp16.onnx"))
+----
+
+=== A tokenizer in twenty lines
+
+The text half takes token numbers, not words. CLIP's tokenizer is a
+https://en.wikipedia.org/wiki/Byte-pair_encoding[byte-pair encoding]: lower-case the text, split it into words,
+split each word into letters with an end-of-word marker on the last, then keep joining the pair of neighbours
+that comes earliest in the model's list of merges. The model's `vocab.json` gives the number of each piece
+that results:
+
+[source,groovy]
+----
+vocab = new JsonSlurper().parse(new File(clipDir, 'vocab.json'))
+merges = [:]
+new File(clipDir, 'merges.txt').readLines().drop(1).findAll().eachWithIndex { line, rank -> merges[line.tokenize(' ')] = rank }
+
+pieces = { String word ->
+    List<String> parts = word.toList()
+    parts[-1] += '</w>'
+    while (parts.size() > 1) {
+        def at = (0..<parts.size() - 1).min { merges[parts[it, it + 1]] ?: Integer.MAX_VALUE }
+        if (!merges.containsKey(parts[at, at + 1])) break
+        parts = parts.take(at) + [parts[at] + parts[at + 1]] + parts.drop(at + 2)
+    }
+    parts
+}.memoize()
+
+START = 49406
+END = 49407
+tokenize = { String text ->
+    def words = text.toLowerCase().findAll(/'s|'t|'re|'ve|'m|'ll|'d|\p{L}+|\p{N}|[^\s\p{L}\p{N}]+/)
+    [START] + words.collectMany { pieces(it).collect { vocab[it] } } + [END]
+}
+
+pieces('christmas') + pieces('lichtenberg') + [tokenize('a photo of a Christmas tree')]
+----
+
+----
+[christmas</w>, lich, tenberg</w>, [49406, 320, 1125, 539, 320, 1677, 2677, 49407]]
+----
+
+"christmas" is common enough to be one piece. "lichtenberg" takes two.
+
+=== Pictures and words
+
+A sentence is padded to CLIP's 77 tokens. A picture is scaled to fit a 224-pixel square and becomes a tensor
+of shape [1, 3 colours, 224, 224]. Both results are scaled to length 1, so the dot product of two of them is
+the cosine of the angle between them:
+
+[source,groovy]
+----
+clipImage = { BufferedImage img ->
+    unit(clipVision.run(pixel_values: pixels(img, [0.4815f, 0.4578f, 0.4082f], [0.2686f, 0.2613f, 0.2758f])).image_embeds.toFloatArray())
+}
+clipWords = { String text ->
+    def tokens = tokenize(text)
+    unit(clipText.run(input_ids: Tensor.of((tokens + [END] * (77 - tokens.size())) as int[], 1, 77)).text_embeds.toFloatArray())
+}
+
+['a Christmas tree', 'a decorated Christmas tree', 'a pine tree', 'a traffic cone', 'a tax return'].collect {
+    [words: it, 'cosine with the drawing': cosine(clipImage(pictures.drawing), clipWords(it)).round(3)]
+}
+----
+
+[cols="3,2",options="header"]
+|===
+|Words |Cosine with the drawing
+|a Christmas tree |0.298
+|a decorated Christmas tree |0.293
+|a pine tree |0.277
+|a traffic cone |0.196
+|a tax return |0.199
+|===
+
+CLIP's cosines live in a narrow band, so 0.3 is a strong match and 0.2 is no match. The order is what matters.
+The judge's score is the cosine with the average of three ways of saying Christmas tree.
+
+=== What does CLIP think it is looking at?
+
+CLIP chooses between captions by multiplying the cosines by 100 and applying softmax, which turns them into
+probabilities. So we can offer it "a Christmas tree" alongside honest descriptions of the entrants, and
+see which it believes:
+
+[source,groovy]
+----
+honest = ['a telescope image of a nebula and stars', 'a microscope image of cells', 'a marine worm on a coral reef',
+          'an electrical discharge pattern in acrylic', 'a crystal', 'industrial pipes and valves', 'a traffic cone',
+          'a vegetable', 'a geometric shape', 'a forest tree', 'a fractal']
+captions = [(treeWords): 'a Christmas tree'] + honest.collectEntries { [clipWords(it), it] }
+
+entrants.collect { e ->
+    def logits = captions.collectEntries { vector, words -> [words, 100 * cosine(seenByClip[e.id], vector)] }
+    double max = logits.values().max(), total = logits.values().sum { Math.exp(it - max) }
+    def best = logits.max { it.value }.key
+    [entrant: e.id, 'cosine with tree': scores[e.id].clip.round(3), 'CLIP says': best,
+     'tree %': (100 * Math.exp(logits['a Christmas tree'] - max) / total).round()]
+}.sort { -it.'cosine with tree' }
+----
+
+[cols="3,1,4,1",options="header"]
+|===
+|Entrant |Cosine |CLIP says |Tree %
+|Real Christmas tree |0.300 |a Christmas tree |100
+|Child's drawing |0.297 |a Christmas tree |99
+|Home-grown dendrite |0.296 |a forest tree |42
+|Green triangle |0.289 |a geometric shape |35
+|Cells |0.273 |a Christmas tree |64
+|NGC 2264 (ESO) |0.254 |a telescope image of a nebula and stars |0
+|Silver dendrite |0.254 |a crystal |10
+|Manganese dendrites |0.248 |an electrical discharge pattern in acrylic |7
+|Lichtenberg figures in a cube |0.247 |an electrical discharge pattern in acrylic |0
+|Lichtenberg figure |0.241 |an electrical discharge pattern in acrylic |1
+|Traffic cone |0.241 |a traffic cone |0
+|Spruce |0.235 |a forest tree |7
+|NGC 2264 (NASA) |0.230 |a telescope image of a nebula and stars |0
+|Romanesco |0.227 |a fractal |0
+|Broccoli |0.220 |a vegetable |0
+|Christmas tree worms |0.211 |a marine worm on a coral reef |0
+|Oil-well "Christmas tree" |0.211 |industrial pipes and valves |0
+|===
+
+CLIP knows what nearly everything is. A nebula is a nebula, however it is coloured in. Its one mistake is
+fair: manganese dendrites and Lichtenberg figures do look alike. And one science entrant gets past it.
+Offered "a microscope image of cells", CLIP prefers "a Christmas tree" for Dr Whitelaw's cells.
+
+== Judge 3: ResNet-50
+
+ResNet-50 is a classifier. A picture goes in and 1,000 scores come out, one for each kind of thing in the
+https://www.image-net.org/[ImageNet] competition. We take it from the
+https://github.com/onnx/models[ONNX model zoo]. First, a look through its classes:
+
+[source,groovy]
+----
+[christmas: classes.findAll { it =~ /(?i)christmas/ }, trees: classes.findAll { it =~ /(?i)\b(tree|fir|spruce|pine|conifer)\b/ }]
+----
+
+----
+{christmas=[Christmas stocking], trees=[tree frog]}
+----
+
+ImageNet has a Christmas stocking and no Christmas tree. Its only tree is a frog. Asked directly, ResNet-50 can
+only pick the nearest of its 1,000 things:
+
+[cols="2,5",options="header"]
+|===
+|Entrant |ResNet-50 says
+|NGC 2264 (NASA) |nematode 62%, traffic light 10%, oscilloscope 5%
+|Christmas tree worms |sea anemone 57%, anemone fish 9%, hermit crab 6%
+|Silver dendrite |broom 40%, swab 18%, jellyfish 10%
+|Cells |buckeye 37%, pot 8%, vase 4%
+|Real Christmas tree |window shade 54%, studio couch 4%, altar 3%
+|Traffic cone |slug 69%, snail 14%, mongoose 2%
+|Broccoli |broccoli 86%, custard apple 5%, cauliflower 5%
+|Child's drawing |pinwheel 73%, wall clock 3%, rule 2%
+|Home-grown dendrite |digital clock 96%, digital watch 2%, odometer 1%
+|===
+
+The guesses are wrong but not silly. They are what each picture most resembles among the things ResNet-50 has
+names for, and it does know its vegetables.
+
+=== Taking the head off
+
+ResNet-50 knows more than its 1,000 names. The network ends with one layer that turns 2,048 _features_ into the
+1,000 scores, and those features describe a picture well enough to tell 1,000 things apart.
+An ONNX model is a list of operations, each naming its inputs and outputs. jitNN's `OnnxModel` lets us read it:
+
+[source,groovy]
+----
+resnetModel = OnnxModel.load(Path.of("$resnetDir/resnet50-v1-7.onnx"))
+graph = resnetModel.graph()
+graph.nodes().takeRight(3).collect { [operation: it.opType(), inputs: it.inputs().join(', '), outputs: it.outputs().join(', ')] }
+----
+
+[cols="2,5,2",options="header"]
+|===
+|Operation |Inputs |Outputs
+|GlobalAveragePool |resnetv17_stage4_activation2 |resnetv17_pool1_fwd
+|Flatten |resnetv17_pool1_fwd |flatten_473
+|Gemm |flatten_473, resnetv17_dense0_weight, resnetv17_dense0_bias |resnetv17_dense0_fwd
+|===
+
+The last operation, `Gemm`, is the classifier. A copy of the graph without it, which names the classifier's
+input as its output, gives us the features:
+
+[source,groovy]
+----
+classifier = graph.nodes().last()
+features = new OnnxModel.ValueInfo(classifier.input(0), OnnxModel.FLOAT, [1, 2048] as long[])
+headless = new OnnxModel.Graph(graph.name(), graph.nodes().init(), graph.initializers(), graph.inputs(), [features])
+resnetFeatures = OnnxSession.of(OnnxModel.of(headless, ['': resnetModel.opset('')]), false)
+----
+
+This judge can't be given words, so it gets examples: five photos of real Christmas trees, in rooms, with
+lights and presents.
+
+image:img/christmas_trees_references.png["Five photos of decorated Christmas trees indoors", width=640]
+
+Its score for an entrant is the average cosine between the entrant's features and theirs:
+
+[source,groovy]
+----
+treeFeatures = references.collect { resnetImage(pictures[it.id]) }
+entrants.each { e ->
+    def seen = resnetImage(pictures[e.id])
+    scores[e.id].resnet = treeFeatures.sum { cosine(seen, it) } / treeFeatures.size()
+}
+----
+
+== The leaderboard
+
+Three judges have three scales, so we compare ranks, with 1 for the entrant a judge thinks most like a Christmas
+tree. The chart is in order of the average rank:
+
+image:img/christmas_trees_ranks.png["A grid of ranks by judge. The child's drawing ranks 2, 2 and 4; the cells 3, 5 and 2; manganese dendrites 4, 8 and 5; the green triangle 1, 4 and 13; the real Christmas tree 17, 1 and 1; and NASA's Christmas Tree Cluster comes last with 10, 13 and 16", width=640]
+
+The cells are the best of the science. They come second only to the drawing, and are the only science entrant
+in every judge's top five. The Christmas Tree Cluster, the most famous tree here, comes last.
+
+The judges themselves hardly agree. https://en.wikipedia.org/wiki/Spearman%27s_rank_correlation_coefficient[Spearman's rank correlation]
+is 1 when two judges put the entrants in the same order and 0 when their orders are unrelated:
+
+[source,groovy]
+----
+spearman = { String a, String b ->
+    int n = entrants.size()
+    1 - 6 * entrants.sum { (ranks[a][it.id] - ranks[b][it.id]) ** 2 } / (n * (n * n - 1))
+}
+----
+
+[cols="2,1",options="header"]
+|===
+|Judges |Spearman
+|geometry and CLIP |0.20
+|geometry and ResNet-50 |-0.05
+|CLIP and ResNet-50 |0.16
+|===
+
+Each judge has its own idea of a Christmas tree: a shape and a colour, a caption, a room in December.
+The oil-well "Christmas tree" (the name for the stack of valves on a wellhead) is third for ResNet-50, perhaps
+because it too is a tall thing standing in a room. The home-grown dendrite is third for CLIP and last for ResNet-50,
+which thinks it is a digital clock.
+
+== Which way is up?
+
+NASA's caption for the Christmas Tree Cluster owns up to some help: "This image has been rotated clockwise by
+160 degrees from the astronomer's standard of North pointing upward, so that it appears like the top of the tree
+is toward the top of the image." Our other picture of the cluster, from the European Southern Observatory, has
+north up. Did the turn help the judges as it helps us? We turn a few entrants through a full circle, and
+ask CLIP every 15 degrees:
+
+image:img/christmas_trees_turning.png["Line chart of CLIP's Christmas tree score against rotation for five entrants. The triangle and the cells peak sharply at zero degrees; the real tree stays high throughout; the two NGC 2264 pictures wander with no peak", width=800]
+
+The triangle and the cells have a right way up. Their scores are highest as entered and fall away within 30
+degrees. That peak is what the shape of a tree is worth to CLIP. The real tree does well at any angle, as lights
+and baubles say Christmas whichever way they hang.
+
+The two pictures of NGC 2264 have no peak. Their scores wander by a few hundredths as they turn, and NASA's does
+no better the way it was released (0.228) than upside down (0.252). Turning the picture helps us to see a tree.
+CLIP sees a nebula either way.
+
+== Things to know
+
+* jitNN needs JDK 22 or later. In the notebook, `profile 'jitnn'` sets it up, and `jitnn-onnx` is one more `@Grab`.
+* jitNN has a tokenizer for BERT and GPT-2 style models, but it doesn't read CLIP's `tokenizer.json`,
+which is why we wrote our own.
+* The half-precision CLIP files gave every entrant the same rank as the full-precision ones, at half the download.
+* On an M4 Pro, on the CPU, CLIP takes about 130 ms per picture and ResNet-50 about 30 ms.
+* The scores depend on choices we made: the weights of the geometry judge, the wording of the captions, and
+which five trees ResNet-50 compares with. The notebook is there for changing them.
+
+== Conclusion
+
+A few closures of pixel counting, a twenty-line tokenizer and two ONNX files gave us three judges with three
+different ideas of a Christmas tree. Importing a published model with jitNN took one line each, and taking the
+classifier off ResNet-50 took four.
+As for the contest, the stars, the worms and the lightning all lose to a dish of mouse cells.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/christmas-trees.ipynb[The notebook]
+* https://github.com/beestream-ai/jitNN[jitNN]
+* https://github.com/openai/CLIP[CLIP] and https://arxiv.org/abs/2103.00020[its paper]
+* https://arxiv.org/abs/1512.03385[Deep Residual Learning for Image Recognition], the ResNet paper
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
+* link:groovy-visrec.html[Fruity Visual Recognition with Groovy and JSR 381]
+* link:groovy-butterflies.html[The butterflies post], which trains a model with jitNN
+
+== Picture credits
+
+* https://scottishmicroscopygroup.org.uk/sms-home/competitions/2022-image-competition-christmas-cracker[_Cells Actin like a Xmas Tree_]: image credit Jamie Whitelaw. Winner of the Scottish Microscopy Society 2022 Christmas Cracker Image Competition.
+* Christmas Tree Cluster, NGC 2264: X-ray: NASA/CXC/SAO; Optical: T.A. Rector (NRAO/AUI/NSF and NOIRLab/NSF/AURA)
+and B.A. Wolpa (NOIRLab/NSF/AURA); Infrared: NASA/NSF/IPAC/CalTech/Univ. of Massachusetts; Image Processing:
+NASA/CXC/SAO/L. Frattare & J. Major.
+* https://commons.wikimedia.org/wiki/File:NGC_2264_and_the_Christmas_Tree_cluster*_(eso0848a).jpg[NGC 2264, north up]: ESO,
+https://creativecommons.org/licenses/by/4.0/[CC BY 4.0].
+* https://commons.wikimedia.org/wiki/File:Sanc0491_-_Flickr_-_NOAA_Photo_Library.jpg[Christmas tree worms]: G. P. Schmahl, NOAA, public domain.
+* Lichtenberg figures, https://commons.wikimedia.org/wiki/File:Lichtenberg_figure_in_block_of_Plexiglas.jpg[in a block]
+and https://commons.wikimedia.org/wiki/File:PlanePair2.jpg[in a cube]: Bert Hickman, capturedlightning.com.
+* https://commons.wikimedia.org/wiki/File:Dendrites01.jpg[Manganese dendrites]: Mark A. Wilson, College of Wooster, public domain.
+* https://commons.wikimedia.org/wiki/File:Silver_dendrite_(bom00019).jpg[Silver dendrite]: US Bureau of Mines / USGS, public domain.
+* https://commons.wikimedia.org/wiki/File:Christmas_tree_-%5FHouston_Museum_of_Natural_Science%5F-_DSC01350.JPG[Oil-well "Christmas tree"]: Daderot, CC0.
+* Real Christmas trees: Fairy Duff, Rakoon and old_s (CC0); Juliancolton, David and Deb Haaland (public domain).
+* Spruce: Imagii, CC0. Traffic cone: Alfatih bin Mohd Amri, CC0. Romanesco: Jon Sullivan, public domain. Broccoli: Alabama Extension, CC0.
