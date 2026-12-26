@@ -1,7 +1,6 @@
 = Which Bit of Science is the Most Christmas Tree? Image Judging with Groovy&reg; and jitNN
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-12-30T08:00:00+00:00
-:draft: true
 :keywords: groovy, jitnn, onnx, clip, resnet, zero-shot, image classification, jupyter, groovy-jupyter, machine learning, deep learning, christmas
 :description: Nebulae, worms, crystals and cells that look like Christmas trees, ranked by three judges in Groovy: geometry, CLIP and ResNet-50 run with jitNN.
 
