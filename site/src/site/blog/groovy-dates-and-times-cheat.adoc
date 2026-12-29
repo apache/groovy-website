@@ -1,6 +1,7 @@
 = Groovy&reg; Dates And Times Cheat Sheet
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2022-10-24T07:27:25+00:00
+:updated: 2026-12-30T00:00:00+00:00
 :keywords: calendar, date, groovy, jsr310, time
 :description: This post looks at data and time functionality in Groovy including classic and Java date time, JSR310, functionality.
 
@@ -26,6 +27,8 @@ install.
 
 The next few sections illustrate common date and time tasks and the code to perform
 them using the new and legacy classes with Groovy enhancements in numerous places.
+
+The examples use Groovy 6. For earlier versions, consult the https://groovy-lang.org/documentation.html[documentation] for your version.
 
 *Please note*: that some of the formatting commands are _Locale dependent_
 and the output _may vary_ slightly if you run these examples yourself.
@@ -194,6 +197,31 @@ The new date classes offer a few more useful classes. Here are some of the commo
 * `Period` - used to represent periods of time, e.g.&nbsp;`Period.ofDays(14)`, `Period.ofYears(2)`; see also the `LocalDate` example above.
 * `Duration` - a time-based amount of time, e.g. `Duration.ofSeconds(30)`, `Duration.ofHours(7)`; see also the `LocalTime` example above.
 
+== Periods and durations with TimeCategory
+
+The `TimeCategory` class adds a small DSL for the new date classes. Days, weeks, months and years
+give a `Period`. Hours, minutes, seconds and smaller units give a `Duration`.
+
+[source,groovy]
+----
+import org.apache.groovy.datetime.TimeCategory
+
+var dec29 = LocalDate.of(2026, 12, 29)
+var jan1 = LocalDate.of(2027, 1, 1)
+
+use(TimeCategory) {
+    assert 2.weeks == Period.ofDays(14)
+    assert 90.minutes == Duration.ofMinutes(90)
+    assert dec29 + 3.days == jan1
+    assert dec29.atTime(9, 0) + 3.days + 2.hours == jan1.atTime(11, 0)
+    assert 2.days.ago == LocalDate.now() - 2
+    assert 1.hour.from.now > LocalDateTime.now()
+}
+----
+
+Groovy 5 has a slightly different version, `groovy.time.TimeCategory`, which works with `Date`.
+Consult the https://docs.groovy-lang.org/docs/groovy-5.1.5/html/gapi/groovy/time/TimeCategory.html[Groovy 5 docs] for details.
+
 == Conversions
 
 It is useful to convert between the new and legacy classes.
@@ -348,6 +376,23 @@ but with slightly different conversion letters:
 <tr><td>''</td><td>two single quotes for a literal single quote <code>'</code></td></tr>
 </tbody></table>
 ++++
+
+== Beware of YYYY
+
+For both kinds of pattern, `y` is the calendar year but `Y` is the _week-based_ year.
+They can differ for a few days around New Year, and which days depends on the locale:
+
+[source,groovy]
+----
+assert dec29.format(ofPattern('yyyy-MM-dd', Locale.US)) == '2026-12-29'
+assert dec29.format(ofPattern('YYYY-MM-dd', Locale.US)) == '2027-12-29' // oops!
+assert dec29.format(ofPattern('YYYY-MM-dd', Locale.UK)) == '2026-12-29' // looks okay but...
+assert jan1.format(ofPattern('YYYY-MM-dd', Locale.UK)) == '2026-01-01'  // oops!
+----
+
+* Use `yyyy` (or `uuuu`) unless you really want week-based years, and test dates on both sides of New Year.
+* Use `uuuu` for strict parsing with `DateTimeFormatter`, since `yyyy` also needs an era.
+* The `Y` in ``printf``'s `%tY` _is_ the calendar year.
 
 [[localizedPatterns]]
 == Localized Patterns
@@ -514,6 +559,12 @@ For formatting date/time compositions:
 </tbody></table>
 ++++
 
+== Handy to know
+
+* `java.time.*` is imported by default. Subpackages like `java.time.format` still need an import.
+* You can choose the type for JSON dates, e.g. `new JsonSlurper(type: INDEX_OVERLAY, dateHandling: OFFSET_DATE_TIME)`.
+* JDK 20+ may put a narrow no-break space (`\u202f`) before am/pm in localized styles like `FormatStyle.MEDIUM`.
+
 == Further information
 
 * Java 8 LocalDate, LocalDateTime, Instant https://www.digitalocean.com/community/tutorials/java-8-date-localdate-localdatetime-instant[tutorial]
@@ -523,3 +574,4 @@ For formatting date/time compositions:
 * https://docs.oracle.com/javase/tutorial/datetime/iso/legacy.html[Guidelines] for Date-Time/legacy date interoperability
 * Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateTimeExamples.groovy[examples for new date classes]
 * Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateUtilExamples.groovy[examples for legacy date classes]
+* Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateTimeExamples_Groovy6.groovy[examples for `TimeCategory`, `YYYY` and JSON dates]
