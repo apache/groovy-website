@@ -516,8 +516,9 @@ https://www.bom.gov.au/[the Bureau's own].
 [[_without_a_notebook]]
 == Without a notebook
 
-Apart from `profile`, `sedona.map` and `saveGif`, the code above is plain Spark, Sedona, JTS and Groovy. To run it as an ordinary
-program, here's a `build.gradle`:
+Apart from `profile`, `sedona.map` and `saveGif`, the code above is plain Spark, Sedona, JTS and Groovy.
+It's all put together in https://github.com/paulk-asert/groovy-heatwave[the groovy-heatwave repo], ready to run.
+To build it up yourself as an ordinary program, here's a `build.gradle`:
 
 [source,groovy]
 ----
@@ -581,6 +582,7 @@ image.createGraphics().with {
     // north is up
     transform(new AffineTransform(scale, 0, 0, -scale, -box.minX * scale, box.maxY * scale))
     [bands(heats[18]), HEAT].transpose().each { band, colour ->
+        if (band.geometry.empty) return // nowhere was this hot
         color = Color.decode(colour)
         fill(new ShapeWriter().toShape(band.geometry))
     }
@@ -610,6 +612,7 @@ a cluster with a century of readings, and your own data probably has places in i
 == Further information
 
 * https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/heatwave.ipynb[The heatwave notebook]
+* https://github.com/paulk-asert/groovy-heatwave[The groovy-heatwave repo], with the code as an ordinary program
 * https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter] and its
   https://github.com/paulk-asert/groovy-jupyter/blob/main/docs/profiles.md[profiles]
 * https://sedona.apache.org/[Apache Sedona], https://spark.apache.org/[Apache Spark] and
