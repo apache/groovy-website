@@ -575,3 +575,9 @@ For formatting date/time compositions:
 * Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateTimeExamples.groovy[examples for new date classes]
 * Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateUtilExamples.groovy[examples for legacy date classes]
 * Source code: https://github.com/paulk-asert/groovy-cheat-sheets/blob/main/src/main/groovy/DateTimeExamples_Groovy6.groovy[examples for `TimeCategory`, `YYYY` and JSON dates]
+
+.Update history
+****
+*24/Oct/2022*: Initial version. +
+*30/Dec/2026*: Updated for Groovy 6. Added `TimeCategory` and a warning about `YYYY`, and fixed the examples which used it.
+****
