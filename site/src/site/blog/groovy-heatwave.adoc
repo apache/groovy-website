@@ -562,35 +562,57 @@ After that, paste in the rest, and copy the notebook's
 https://github.com/paulk-asert/groovy-jupyter/tree/main/notebooks/heatwave[`heatwave` folder], which has the data, beside the build file. We suggest a build file rather than `@Grab` here: the Groovy 6.0.2 distribution comes
 with a later version of Jackson than Spark 4.1 accepts, and a script run with the `groovy` command gets that one.
 
-For the pictures, JTS can turn its shapes into Java 2D ones, and the JDK does the rest:
+For the pictures, JTS can turn its shapes into Java 2D ones, and the JDK does the rest. In a file of its own,
+`src/main/groovy/Picture.groovy`, one module import covers all of the JDK's drawing classes:
 
 [source,groovy]
 ----
-import java.awt.Color
-import java.awt.RenderingHints
-import java.awt.geom.AffineTransform
-import java.awt.image.BufferedImage
+import module java.desktop
 import org.locationtech.jts.awt.ShapeWriter
+import org.locationtech.jts.geom.Geometry
 
-box = land.envelopeInternal
-scale = 800 / box.width
-image = new BufferedImage(800, (box.height * scale) as int, BufferedImage.TYPE_INT_RGB)
-image.createGraphics().with {
-    setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    color = Color.WHITE
-    fillRect(0, 0, image.width, image.height)
-    // north is up
-    transform(new AffineTransform(scale, 0, 0, -scale, -box.minX * scale, box.maxY * scale))
-    [bands(heats[18]), HEAT].transpose().each { band, colour ->
-        if (band.geometry.empty) return // nowhere was this hot
-        color = Color.decode(colour)
-        fill(new ShapeWriter().toShape(band.geometry))
+class Picture {
+    private final BufferedImage image
+    private final Graphics2D graphics
+
+    Picture(Geometry land, int width = 800) {
+        def box = land.envelopeInternal
+        def scale = width / box.width
+        image = new BufferedImage(width, (box.height * scale) as int, BufferedImage.TYPE_INT_RGB)
+        graphics = image.createGraphics()
+        graphics.with {
+            setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            color = Color.WHITE
+            fillRect(0, 0, image.width, image.height)
+            // north is up
+            transform(new AffineTransform(scale, 0, 0, -scale, -box.minX * scale, box.maxY * scale))
+        }
     }
+
+    void fill(Geometry geometry, String colour) {
+        if (geometry.empty) return // nowhere was this hot
+        graphics.color = Color.decode(colour)
+        graphics.fill(new ShapeWriter().toShape(geometry))
+    }
+
+    void save(File file) { ImageIO.write(image, 'png', file) }
 }
-javax.imageio.ImageIO.write(image, 'png', new File('heatwave.png'))
 ----
 
-That draws the bands, without the borders, the towns or the key. For something more ambitious, such as a window where you can step
+Then the main script fills in one band after another:
+
+[source,groovy]
+----
+picture = new Picture(land)
+[bands(heats[18]), HEAT].transpose().each { band, colour ->
+    picture.fill(band.geometry, colour)
+}
+picture.save(new File('heatwave.png'))
+----
+
+The separate file matters: `java.desktop` has a `List` and a `Map` of its own, which would get in the way of our `Bands` class.
+
+That draws just the bands. The repo's `Picture` is a longer version, which adds the borders, the towns and a key. For something more ambitious, such as a window where you can step
 through the days, there's also Groovy 7's `groovy-fx` module, which we used in link:groovy-butterflies.html[the butterflies post].
 
 == Conclusion
