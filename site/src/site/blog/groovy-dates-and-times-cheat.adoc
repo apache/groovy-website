@@ -219,8 +219,10 @@ use(TimeCategory) {
 }
 ----
 
-Groovy 5 has a slightly different version, `groovy.time.TimeCategory`, which works with `Date`.
-Consult the https://docs.groovy-lang.org/docs/groovy-5.1.5/html/gapi/groovy/time/TimeCategory.html[Groovy 5 docs] for details.
+There is also a https://docs.groovy-lang.org/docs/latest6/html/gapi/org/apache/groovy/dateutil/TimeCategory.html[version for the legacy date classes].
+Both are new in Groovy 6. For Groovy 5, see the slightly different
+https://docs.groovy-lang.org/docs/latest5/html/gapi/groovy/time/TimeCategory.html[`groovy.time.TimeCategory`],
+which also works with `Date`.
 
 == Conversions
 
