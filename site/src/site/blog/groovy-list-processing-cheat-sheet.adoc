@@ -1,6 +1,7 @@
 = Groovy&reg; List Processing Cheat Sheet
 Paul King
 :revdate: 2022-08-28T08:46:29+00:00
+:updated: 2026-12-30T00:00:00+00:00
 :keywords: groovy, lists, collections, guava, eclipse collections, commons collections, ginq, gquery, gpars, virtual threads, apache
 :description: This post looks at the common Groovy features for processing lists.
 
@@ -212,9 +213,9 @@ assert pets.stream().allMatch(w -> w ==~ /.*[aeiou].*/)  // all pet names contai
 
 ----
 
-== GPars
+== Parallel collections
 
-Before looking at http://gpars.org/[GPars], it is worth looking at parallel stream processing:
+Java streams support parallel processing:
 
 [source,groovy]
 ----
@@ -223,28 +224,30 @@ assert (1..5).parallelStream().filter{ it % 2 != 0 }.map(n -> n ** 2).toList() =
 
 ----
 
-GPars was designed to provide similar functionality long before streams processing was available. It still has some useful features.
-
-Groovy has several tricks for removing the outer "withPool" clauses but we'll do the longhand here. Two GPars variations of above streams example:
+Groovy 6 has similar functionality built in, inspired by http://gpars.org/[GPars]:
 
 [source,groovy]
 ----
-GParsPool.withPool {
-    assert (1..5).findAllParallel{ it % 2 }.collectParallel{ it ** 2 } == [1, 9, 25]
-    assert (1..5).parallel.filter{ it % 2 }.map{ it ** 2 }.collection == [1, 9, 25]
-}
+import groovy.concurrent.ParallelScope
+import groovy.concurrent.Pool
 
-----
-
-Or using (https://openjdk.org/jeps/425[JEP 425]) virtual threads:
-
-[source,groovy]
-----
-GParsExecutorsPool.withExistingPool(Executors.newVirtualThreadPerTaskExecutor()) {
+ParallelScope.withPool(Pool.cpu()) {
     assert (1..5).findAllParallel{ it % 2 }.collectParallel{ it ** 2 } == [1, 9, 25]
 }
 
 ----
+
+Or using virtual threads (JDK 21+):
+
+[source,groovy]
+----
+ParallelScope.withPool(Pool.virtual()) {
+    assert (1..5).findAllParallel{ it % 2 }.collectParallel{ it ** 2 } == [1, 9, 25]
+}
+
+----
+
+For earlier Groovy versions, use the GPars library and consult its http://gpars.org/[documentation].
 
 == Other libraries
 
