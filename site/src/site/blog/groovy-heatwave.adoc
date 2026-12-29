@@ -1,0 +1,627 @@
+= She's 48 today, mate! Mapping a heatwave with Groovy&reg;, Apache Spark&trade; and Apache Sedona&trade;
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-29T20:00:00+00:00
+:keywords: groovy, apache sedona, apache spark, spatial sql, geospatial, jts, weather, heatwave, jupyter, notebook, data science
+:description: Turn 600 thermometers into a weather map of Australia with Groovy, Spark SQL and Apache Sedona, then find out how far to believe it.
+
+== Introduction
+
+> [blue]#Every Australian summer, a weather map covered in dark red does the rounds. In this post we make one, from about 600 thermometers, with Groovy, Spark SQL and Apache Sedona. Then we check how far to believe it, and find that the hottest places aren't always the ones having a heatwave.#
+
+image:img/heatwave_card.png["Two maps of Australia for December 2019. On the left, how hot it was on the 18th, with Warmun marked at 44.0 degrees. On the right, how unusual that was, with Warmun not in a heatwave and Mount Hotham, at 22.6 degrees, in a severe one", width=800]
+
+_"She's 48 today, mate! Fry an egg on the road!"_ If you have friends in Australia, you've probably had the message,
+with a map attached. The map looks as if somebody measured the temperature everywhere. Nobody did. There are a few
+hundred thermometers, and a lot of country in between.
+
+So how do you get from one to the other? And how much of the result is true? We'll try it for a real heatwave,
+from 14 to 22 December 2019, which broke the record for Australia's hottest day twice in a row.
+
+Our tools are:
+
+* https://spark.apache.org/[Apache Spark], for its SQL
+* https://sedona.apache.org/[Apache Sedona], which teaches that SQL about places: points, areas, distances and what's near what
+* Groovy, to hold it all together, and for the parts that SQL isn't good at
+
+This is a tour of the best parts of
+https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/heatwave.ipynb[a notebook], which has more
+detail and all of the code.
+
+== Setting up
+
+The notebook uses link:groovy-jupyter.html[groovy-jupyter], a Jupyter kernel for Groovy, where one line brings in
+Spark and Sedona:
+
+[source,groovy]
+----
+profile 'spark:4.1', 'sedona'
+----
+
+That gives us two variables. `spark` is an ordinary `SparkSession` with Sedona's functions added, so whatever we do
+with it works in any Groovy program. `sedona` belongs to the kernel, and we use its `sedona.map` to draw.
+<<_without_a_notebook,Near the end>> there's a build file and a few lines of Java 2D to do without the kernel altogether.
+
+The examples were run with Spark 4.1.4, Sedona 1.9.1 and Groovy 6.0.2. The maps need version 0.10.0 of the kernel, for the
+`colours` and `range` options of `sedona.map`.
+
+== Six hundred thermometers
+
+Our file has a line for each weather station: its name, latitude, longitude and height, then its highest temperature on each
+of the nine days. We'd rather have a row for each reading, which is what `unpivot` is for:
+
+[source,groovy]
+----
+FLAT = '+proj=aea +lat_1=-18 +lat_2=-36 +lon_0=134 +datum=WGS84 +units=m'
+
+spark.read().option('header', true).option('inferSchema', true)
+    .csv('heatwave/stations.csv').createOrReplaceTempView('wide')
+
+spark.sql("""
+    select id, name, height, int(day) as day, high,
+           ST_Transform(ST_Point(lon, lat), 'EPSG:4326', '$FLAT') as place
+    from (select monotonically_increasing_id() as id, * from wide)
+    unpivot (high for day in (${(14..22).collect { "`$it`" }.join(', ')}))
+""").cache().createOrReplaceTempView('readings')
+----
+
+The SQL is in a Groovy string, so it can have a bit of Groovy in the middle. Here that writes out the nine column names.
+
+`ST_Point` and `ST_Transform` are Sedona's. Longitudes and latitudes are angles, and we want to measure distances and areas,
+so we move every station onto a flat map in meters. `FLAT` describes one for Australia that keeps areas true.
+
+Now, was it 48? Let's ask for each day's hottest place:
+
+[source,groovy]
+----
+spark.sql('''
+    select day, count(*) as stations, max(high) as hottest,
+           max_by(name, high) as `where`
+    from readings group by day order by day
+''').show(false)
+----
+
+----
++---+--------+-------+-----------------------+
+|day|stations|hottest|where                  |
++---+--------+-------+-----------------------+
+|14 |591     |43.2   |Julia Creek Airport    |
+|15 |595     |44.7   |Cunderdin Airfield     |
+|16 |603     |45.0   |Bedourie Police Station|
+|17 |606     |46.5   |Ceduna Amo             |
+|18 |595     |47.7   |Birdsville Airport     |
+|19 |606     |49.9   |Nullarbor              |
+|20 |584     |49.2   |Keith Munkora          |
+|21 |590     |46.6   |Wanaaring Post Office  |
+|22 |587     |47.0   |Mungindi Post Office   |
++---+--------+-------+-----------------------+
+----
+
+Near enough to 48, at Birdsville on the 18th. The next day beat it. Nullarbor's 49.9°C is
+https://media.bom.gov.au/social/blog/2304/hottest-driest-year-on-record-led-to-extreme-bushfire-season[a December record]
+for anywhere in Australia.
+
+To draw that, we need some outlines. Sedona reads GeoJSON, and `ST_Union_Aggr` joins the states into one country.
+The kernel's `sedona.map` draws a table, and `add` puts a query on top:
+
+[source,groovy]
+----
+spark.read().format('geojson').option('multiLine', 'true')
+    .load('heatwave/states.geojson').selectExpr('explode(features) as f')
+    .select('f.properties.state', 'f.geometry').createOrReplaceTempView('outlines')
+
+spark.sql("""
+    select state, ST_Transform(geometry, 'EPSG:4326', '$FLAT') as area from outlines
+""").cache().createOrReplaceTempView('states')
+
+spark.sql('select ST_Union_Aggr(area) as area from states')
+    .cache().createOrReplaceTempView('australia')
+----
+
+[source,groovy]
+----
+HEAT = ['#fff3b8', '#fed56c', '#fda63c', '#f56a23', '#d42a1c',
+        '#96081f', '#43000f']
+
+sedona.map('states', width: 560, title: '18 December 2019')
+    .add('select high, place from readings where day = 18 order by high',
+         colour: 'high', colours: HEAT, range: [15, 50], size: 4)
+----
+
+image:img/heatwave_dots.png["A map of Australia with 595 dots, colored by temperature. They crowd the south-east and the coasts, with few in the middle", width=560]
+
+This is everything we know. The rest of the map is guesswork, so let's guess well.
+
+== Ask the nearest
+
+The simplest guess for a place without a thermometer is whatever the nearest one says. That splits the map into cells, one
+around each station, called a https://en.wikipedia.org/wiki/Voronoi_diagram[Voronoi diagram]. Sedona has a
+function for it:
+
+[source,groovy]
+----
+spark.sql('''
+    select explode(ST_Dump(ST_VoronoiPolygons(ST_Union_Aggr(place)))) as cell
+    from readings where day = 18
+''').createOrReplaceTempView('cells')
+
+nearest = spark.sql('''
+    select name, high, ST_Intersection(cell, area) as piece
+    from cells join readings on ST_Contains(cell, place) cross join australia
+    where day = 18
+''')
+----
+
+The second query is a _spatial join_: its `on` asks whether one shape contains another. Then `ST_Intersection`
+trims each cell to the coast.
+
+image:img/heatwave_nearest.png["The same map split into straight-edged cells, small around the coast and very large in the middle", width=560]
+
+It's honest, in a way. You can see how much depends on a few thermometers in the middle, where one can speak for an area
+bigger than England. But it isn't very lifelike. Heat doesn't stop at a line and start again on the other side.
+
+== Ask the eight nearest
+
+Better to ask several, and listen more to the ones close by. We put a grid over the country, with a point every 50 km, and
+`ST_KNN` finds the eight stations nearest to each. The name is for _k nearest neighbors_, and it goes in a join like any other
+condition:
+
+[source,groovy]
+----
+STEP = 50_000
+
+spark.sql("""
+    select i, j, point, ST_Contains(area, point) as land
+    from (select i, j, ST_Point(i * $STEP, j * $STEP) as point
+          from (select explode(sequence(-50, 50)) as i)
+          cross join (select explode(sequence(-100, 0)) as j))
+    join australia on ST_DWithin(area, point, $STEP * 1.5)
+""").cache().createOrReplaceTempView('grid')
+
+spark.sql('select id, first(place) as place from readings group by id')
+    .cache().createOrReplaceTempView('stations')
+
+spark.sql('''
+    select i, j, land, id, ST_Distance(point, place) / 1000 as km
+    from grid join stations on ST_KNN(point, place, 8, false)
+''').cache().createOrReplaceTempView('near')
+----
+
+Then we take an average of the eight, where a station twice as far away counts for about a quarter as much. This is
+https://en.wikipedia.org/wiki/Inverse_distance_weighting[inverse distance weighting], and in SQL it's a join and a `group by`.
+It does all nine days at once:
+
+[source,groovy]
+----
+spark.sql('''
+    select day, i, j, land,
+           sum(high / pow(km + 1, 2)) / sum(1 / pow(km + 1, 2)) as heat
+    from near join readings using (id) group by all
+''').cache().createOrReplaceTempView('surface')
+
+spark.sql('''
+    select day, round(avg(heat), 1) as average
+    from surface where land group by day order by day
+''').show()
+----
+
+Now we have a number to check. That's an average for the whole of Australia, sea breezes and all,
+and the Bureau of Meteorology works one out too, with much more care. On the 17th theirs was
+https://www.rnz.co.nz/news/world/405822/australia-heatwave-new-hottest-day-on-record[40.9°C], the hottest day on record.
+That lasted a day, until the 18th was
+https://media.bom.gov.au/social/blog/2304/hottest-driest-year-on-record-led-to-extreme-bushfire-season[41.9°C]:
+
+[cols="<,>,>",options="header",width=50%]
+|===
+|day |ours, °C |the Bureau's, °C
+|17 December |40.2 |40.9
+|18 December |41.2 |41.9
+|===
+
+We're 0.7° low both times. That's not bad for a dozen lines of SQL.
+
+== From points to weather
+
+A weather map has a line where it's exactly 40°, and we only have points. This is where SQL runs out and Groovy takes over.
+
+Take four neighboring points, the corners of a square. If one end of a side is 38° and the other is 42°, then it must
+pass 40° about halfway along. Do that for every side and you can cut out the part of the square that's hotter than 40°.
+Neighboring squares agree about the side they share, so the pieces fit together:
+
+[source,groovy]
+----
+import groovy.transform.CompileStatic
+import org.locationtech.jts.geom.*
+import org.locationtech.jts.operation.union.UnaryUnionOp
+
+@CompileStatic
+class Bands {
+    static final GeometryFactory SHAPES = new GeometryFactory()
+
+    /** The part that's at least this hot, from the temperatures at each [i, j]. */
+    static Geometry hotter(Map<List<Integer>, Double> heat, double limit, int step) {
+        List<Geometry> pieces = []
+        heat.each { at, value ->
+            int i = at[0], j = at[1]
+            def corners = [at, [i + 1, j], [i + 1, j + 1], [i, j + 1]]
+            def temps = corners.collect { heat[it] }
+            if (null in temps || temps.max() < limit) return
+            List<Coordinate> edge = []
+            for (int n in 0..3) {
+                def from = corners[n], to = corners[n - 3]
+                double a = temps[n], b = temps[n - 3]
+                if (a >= limit) edge << new Coordinate(from[0] * step, from[1] * step)
+                if ((a >= limit) != (b >= limit)) {
+                    double part = (limit - a) / (b - a) // how far along the side
+                    edge << new Coordinate(
+                        (from[0] + part * (to[0] - from[0])) * step,
+                        (from[1] + part * (to[1] - from[1])) * step)
+                }
+            }
+            if (edge.size() > 2) {
+                pieces << SHAPES.createPolygon((edge + edge[0]) as Coordinate[])
+            }
+        }
+        UnaryUnionOp.union(pieces) ?: SHAPES.createPolygon()
+    }
+}
+----
+
+Some Groovy helps to keep this short:
+
+* The map's keys are lists. `heat[[3, -40]]` is the temperature at that point, with no class needed for a pair.
+* `corners[n - 3]` is the next corner. Negative indexes count back from the end of a list, so for `n` from 0 to 3
+that's -3, -2, -1 and then 0, which goes round the square and back to the start.
+* `null in temps` skips squares that hang off the edge of the grid.
+* Joining no pieces at all gives `null`, so `?:` swaps in an empty shape.
+* `@CompileStatic` compiles it like Java. The notebook's animations need hundreds of bands, so its version also
+joins whole squares into strips before the final union, for more speed.
+
+The shapes are from https://github.com/locationtech/jts[JTS], which Sedona is built on. So Spark's rows and our class
+use the same `Geometry`, with nothing to convert. To use it, we collect the grid into maps, one for each day:
+
+[source,groovy]
+----
+land = spark.sql('select area from australia').first().getAs('area')
+
+heats = spark.sql('select day, i, j, heat from surface').collectAsList()
+    .groupBy { it.getAs('day') }
+    .collectEntries { day, rows ->
+        [day, rows.collectEntries { [[it.getAs('i'), it.getAs('j')], it.getAs('heat')] }]
+    }
+
+bands = { Map heat, List limits = (15..45).step(5) ->
+    limits.collect {
+        [over: it, geometry: Bands.hotter(heat, it, STEP).intersection(land)]
+    }
+}
+----
+
+Each band goes on top of the one before:
+
+[source,groovy]
+----
+borders = spark.sql('select ST_Boundary(area) as line from states')
+    .collectAsList()*.getAs('line')
+
+sedona.map(bands(heats[18]), width: 560, title: "She's 48 today, mate!",
+           colour: 'over', colours: HEAT, range: [15, 50])
+    .add(borders, colour: '#00000055')
+----
+
+With a layer of towns as well, we have our map:
+
+image:img/heatwave_bands.png["A weather map of Australia titled She's 48 today, mate! Most of the inland is dark red for over 40 degrees, with near-black areas for over 45 in the north-west, around Birdsville and down to Ceduna on the south coast. The east coast and Tasmania are pale", width=560]
+
+Send that to your friends overseas.
+
+== Who's sweltering?
+
+Our map is more than a picture. Each band is a shape, so we can ask what's inside it. `ST_Area` measures
+the bands and `ST_Contains` finds the towns. For the day we've drawn:
+
+[cols=">,>,>,>",options="header",width=70%]
+|===
+|over, °C |share of Australia |towns |people in them
+|30 |98% |177 |10.4 million
+|35 |88% |132 |7.5 million
+|40 |68% |80 |6.1 million
+|45 |19% |14 |24 thousand
+|===
+
+Two thirds of the country was over 40°, with a third of the people on our list of 224 towns, mostly in Melbourne and
+Adelaide. A fifth was over 45°, and hardly anyone lives there. The largest of the 14 towns is Port Augusta,
+and the smallest has 50 people.
+
+States are shapes too, so averages for them are one more spatial join:
+
+[source,groovy]
+----
+spark.sql('''
+    select state, round(avg(heat), 1) as average,
+           round(min(heat), 1) as coolest, round(max(heat), 1) as hottest
+    from surface join grid using (i, j) join states on ST_Contains(area, point)
+    where day = 18 group by state order by average desc
+''').show(false)
+----
+
+----
++----------------------------+-------+-------+-------+
+|state                       |average|coolest|hottest|
++----------------------------+-------+-------+-------+
+|South Australia             |44.7   |37.1   |47.5   |
+|Northern Territory          |42.8   |35.0   |46.3   |
+|Western Australia           |42.3   |27.0   |47.1   |
+|Victoria                    |38.8   |26.4   |44.5   |
+|Queensland                  |38.8   |27.2   |47.6   |
+|New South Wales             |38.0   |24.6   |44.0   |
+|Australian Capital Territory|33.0   |32.5   |33.4   |
+|Tasmania                    |26.2   |19.8   |30.5   |
++----------------------------+-------+-------+-------+
+----
+
+And the egg? The white starts to set at a little over 60°C. A dark road in the sun gets a good deal hotter than the air above it,
+so our friend may be right, though you'd need patience.
+
+== How far should you believe it?
+
+A picture this smooth looks like knowledge. To see how good a guess it is, hide a thermometer, ask its eight nearest
+what it should say, and compare. Then do the same for all of them. We already have the tools, as it's
+another `ST_KNN` join, this time of the stations with themselves:
+
+[source,groovy]
+----
+spark.sql('''
+    select a.id, b.id as other, ST_Distance(a.place, b.place) / 1000 as km
+    from stations a join stations b on ST_KNN(a.place, b.place, 9, false)
+''').cache().createOrReplaceTempView('pairs') // 9, as the nearest is itself
+
+spark.sql('''
+    select r.name, r.height, r.high as really, min_by(o.high, km) as nearest,
+           round(sum(o.high / pow(km + 1, 2)) / sum(1 / pow(km + 1, 2)), 1) as eight
+    from pairs join readings r on r.id = pairs.id
+               join readings o on o.id = other and o.day = r.day
+    where pairs.id <> other and r.day = 18
+    group by r.id, r.name, r.height, r.high
+''').cache().createOrReplaceTempView('guesses')
+
+spark.sql('''
+    select if(height < 600, 'below 600 m', '600 m and up') as stations,
+           count(*) as number,
+           round(avg(abs(nearest - really)), 1) as one_nearest,
+           round(avg(abs(eight - really)), 1) as eight_nearest
+    from guesses group by 1 order by 1 desc
+''').show()
+----
+
+On average, the guesses are out by this much:
+
+[cols="<,>,>,>",options="header",width=80%]
+|===
+|stations |number |asking the nearest |asking the eight nearest
+|below 600 m |542 |2.0° |1.6°
+|600 m and up |53 |3.4° |2.9°
+|===
+
+Asking eight beats asking one, and 1.6° is respectable. But averages hide the worst of it, and here are the five that are
+furthest out:
+
+[cols="<,>,>,>,<",options="header",width=90%]
+|===
+|station |height |really |our guess |what we missed
+|Red Rocks Point |3 m |27.6° |39.9° |the sea
+|Mount Baw Baw |1,561 m |25.3° |36.2° |the mountain
+|Salmon Gums |249 m |43.8° |33.6° |it's inland, and some of its neighbors aren't
+|Mount Buller |1,707 m |23.6° |33.5° |the mountain
+|Port Fairy |10 m |28.4° |38.1° |the sea
+|===
+
+Our map has never heard of hills or the sea. A sea breeze can keep a beach 10° cooler than the farms behind it, and
+it's cooler up a mountain. All the map knows is what the neighbors said.
+
+So believe the big shapes and the averages, and don't take the map's word for one beach or one valley. A
+real forecast also knows the height of the land, the wind and the sea. If you're looking at a map like
+this one on social media, it's worth asking which kind it is.
+
+== Watching it cross
+
+For the time between two days, we can mix their temperatures a little at a time and draw the bands for each mixture.
+The kernel's `saveGif` puts the 49 maps together:
+
+image:img/heatwave.gif["Bands of heat cross Australia from west to east over nine days, darkest on the south coast on 19 December", width=480]
+
+The heat starts in the west and north, reaches Nullarbor on the south coast on the 19th, and is in the south-east by the 20th.
+Behind it comes what everyone is waiting for: the _cool change_, as cool air arrives from the south-west. It shows in the readings themselves, without any of our guesses.
+These are averages for four parts of the south, from west to east, drawn with the kernel's `displayVegaLite`:
+
+image:img/heatwave_cool_change.png["Line chart of the average high in four parts of southern Australia from 14 to 22 December. The south-west drops on the 19th, the Nullarbor on the 20th and South Australia on the 21st, with inland New South Wales and Victoria cooling more slowly", width=640]
+
+The south-west drops on the 19th, the Nullarbor on the 20th and South Australia on the 21st, where it was more than 18° cooler
+from one day to the next.
+
+== Is that unusual?
+
+Whenever a map like ours does the rounds, somebody asks: but is that a _heatwave_? Many Australians would say it isn't
+until it's 40°. Yet three days of 33° on the beach at Coolangatta, with warm nights between them, would count as one, and
+in Birdsville 40° is just Tuesday.
+
+Hot and unusual are different things. The Bureau's
+https://www.bom.gov.au/resources/learn-and-explore/heatwave-knowledge-centre/what-is-a-heatwave[definition of a heatwave]
+is about the second. It takes three days together, nights included, and compares them with what's normal for that place.
+The measure behind it is the https://doi.org/10.3390/ijerph120100227[excess heat factor] of John Nairn and Robert Fawcett,
+which asks two questions:
+
+* *Is it hot for here?* How far is it above a day that only 1 in 20 beats, all year round?
+* *Is it a shock?* How far is it above the last 30 days? People get used to heat, given time.
+
+Multiply the two, and anything over zero is a heatwave. Of the heatwaves a place has had, the worst 15% are _severe_, and
+three times that threshold is _extreme_.
+
+Another of the notebook's files has what's usual at 297 stations, worked out from at least 20 years of readings at each.
+It has the 1 in 20 day as `hot`, and where severe begins as `severe`. Then for each day there's the
+mean of the high and the low that follows, and the average of the 30 days before. The formula takes a few lines of
+Groovy, with a score where 0 is a heatwave, 1 is severe and 3 is extreme:
+
+[source,groovy]
+----
+usual = new File('heatwave/usual.csv').readLines()*.split(',')
+places = usual.tail().collect { cells ->
+    [usual[0], cells].transpose().collectEntries { column, text ->
+        [column, column == 'name' ? text : text.toDouble()]
+    }
+}
+
+severity = { place, int day -> // for three days, from this one
+    def heat = (day..day + 2).collect { place["mean$it"] }.average()
+    (heat - place.hot) * Math.max(1, heat - place["month$day"]) / place.severe
+}
+
+['Adelaide West Terrace', 'Ceduna Amo', 'Mount Hotham',
+ 'Alice Springs Airport', 'Meekatharra Airport', 'Warmun'].each { name ->
+    println "$name: ${severity(places.find { it.name == name }, 17).round(1)}"
+}
+----
+
+The columns have names like `mean17`, and `place["mean$it"]` builds each one as it's needed. Here are the scores for 17 to 19 December, beside the highs on the 18th:
+
+[cols="<,>,>,<",options="header",width=80%]
+|===
+|station |high on the 18th |score |verdict
+|Adelaide West Terrace |43.7° |4.8 |extreme
+|Ceduna |46.5° |4.0 |extreme
+|Mount Hotham |22.6° |2.2 |severe
+|Alice Springs Airport |44.6° |1.9 |severe
+|Meekatharra Airport |43.0° |-0.1 |not a heatwave
+|Warmun |44.0° |-0.9 |not a heatwave
+|===
+
+Warmun, in the far north-west, reached 44.0° and wasn't in a heatwave. Mount Hotham reached 22.6° and was in a severe one.
+It's a ski resort.
+
+The working makes sense of that. At Mount Hotham, the three days and nights averaged 19.5°. Only 1 day in 20 there
+averages more than 15.3°, and the month before had averaged 9.1°. At Warmun they averaged 30.2°, and it takes 34.0° to be
+unusual.
+
+The map comes from the same steps as before, the eight nearest and then the bands, with limits of 0, 1 and 3.
+The notebook works out the scores in SQL there, with a window function for the three days. Here it is beside the
+temperatures:
+
+image:img/heatwave_unusual.gif["Two maps of Australia side by side over seven days. On the left, where it's hot, which is most of the country all week. On the right, where that's unusual, with the extreme areas moving to the south-east", width=800]
+
+On the left, most of the country is red all week. On the right, the dark purple comes and goes, and by the end it has
+followed the heat to the south-east. If you want to know who's in trouble, the right one tells you more.
+
+NOTE: Our heatwave map follows the Bureau's published method, but it isn't the Bureau's product. For real warnings in Australia, see
+https://www.bom.gov.au/[the Bureau's own].
+
+[[_without_a_notebook]]
+== Without a notebook
+
+Apart from `profile`, `sedona.map` and `saveGif`, the code above is plain Spark, Sedona, JTS and Groovy. To run it as an ordinary
+program, here's a `build.gradle`:
+
+[source,groovy]
+----
+plugins {
+    id 'groovy'
+    id 'application'
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'org.apache.groovy:groovy:6.0.2'
+    implementation 'org.apache.spark:spark-sql_2.13:4.1.4'
+    implementation('org.apache.sedona:sedona-spark-shaded-4.1_2.13:1.9.1') {
+        transitive = false
+    }
+}
+
+application {
+    mainClass = 'heatwave'
+    applicationDefaultJvmArgs = ['java.nio', 'sun.nio.ch', 'java.lang', 'java.util',
+                                 'java.lang.invoke', 'sun.util.calendar']
+        .collect { "--add-opens=java.base/$it=ALL-UNNAMED".toString() }
+}
+----
+
+In `src/main/groovy/heatwave.groovy`, make your own `spark` where the notebook has `profile`:
+
+[source,groovy]
+----
+import org.apache.sedona.spark.SedonaContext
+import org.apache.spark.sql.SparkSession
+
+spark = SedonaContext.create(SparkSession.builder()
+    .master('local[*]')
+    .config('spark.sql.shuffle.partitions', '8') // the usual 200 are for far more data
+    .getOrCreate())
+----
+
+After that, paste in the rest, and copy the notebook's
+https://github.com/paulk-asert/groovy-jupyter/tree/main/notebooks/heatwave[`heatwave` folder], which has the data, beside the build file. We suggest a build file rather than `@Grab` here: the Groovy 6.0.2 distribution comes
+with a later version of Jackson than Spark 4.1 accepts, and a script run with the `groovy` command gets that one.
+
+For the pictures, JTS can turn its shapes into Java 2D ones, and the JDK does the rest:
+
+[source,groovy]
+----
+import java.awt.Color
+import java.awt.RenderingHints
+import java.awt.geom.AffineTransform
+import java.awt.image.BufferedImage
+import org.locationtech.jts.awt.ShapeWriter
+
+box = land.envelopeInternal
+scale = 800 / box.width
+image = new BufferedImage(800, (box.height * scale) as int, BufferedImage.TYPE_INT_RGB)
+image.createGraphics().with {
+    setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    color = Color.WHITE
+    fillRect(0, 0, image.width, image.height)
+    // north is up
+    transform(new AffineTransform(scale, 0, 0, -scale, -box.minX * scale, box.maxY * scale))
+    [bands(heats[18]), HEAT].transpose().each { band, colour ->
+        color = Color.decode(colour)
+        fill(new ShapeWriter().toShape(band.geometry))
+    }
+}
+javax.imageio.ImageIO.write(image, 'png', new File('heatwave.png'))
+----
+
+That draws the bands, without the borders, the towns or the key. For something more ambitious, such as a window where you can step
+through the days, there's also Groovy 7's `groovy-fx` module, which we used in link:groovy-butterflies.html[the butterflies post].
+
+== Conclusion
+
+We started with a message from a friend and about 600 thermometers:
+
+* *Spark SQL and Sedona* did the asking. Which station is nearest, which eight are, who's inside this shape: each is a join
+with a place in its condition.
+* *Groovy* did the rest: SQL with a little code in the middle, a formula that reads like its definition, and a small class,
+compiled statically, for the bands.
+* *Checking* was as easy as drawing. The same join that made the map also told us where not to trust it.
+
+So next time a map like this does the rounds, enjoy it, believe the big shapes, and ask two things: how far away was the
+nearest thermometer, and is that unusual for there?
+
+This much data would fit in a spreadsheet, and Spark is more than it needs. But the same queries would run on
+a cluster with a century of readings, and your own data probably has places in it too.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/heatwave.ipynb[The heatwave notebook]
+* https://github.com/paulk-asert/groovy-jupyter[groovy-jupyter] and its
+  https://github.com/paulk-asert/groovy-jupyter/blob/main/docs/profiles.md[profiles]
+* https://sedona.apache.org/[Apache Sedona], https://spark.apache.org/[Apache Spark] and
+  https://github.com/locationtech/jts[JTS]
+* https://doi.org/10.3390/ijerph120100227[The Excess Heat Factor: A Metric for Heatwave Intensity and Its Use in Classifying Heatwave Severity]
+  (Nairn and Fawcett, 2015)
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
+* link:groovy-tornadoes.html[Analysing tornadoes on TornadoVM with Groovy]
+* link:using-groovy-with-apache-wayang.html[Using Groovy with Apache Wayang and Apache Spark]
+
+== Data credits
+
+* The readings were made by Australia's http://www.bom.gov.au/[Bureau of Meteorology], and come, like the long records behind what's usual,
+by way of NOAA's https://doi.org/10.7289/V5D21VHZ[Global Historical Climatology Network - Daily] (GHCN-Daily), Version 3.
+* The outlines and towns are from https://www.naturalearthdata.com[Natural Earth], public domain.
