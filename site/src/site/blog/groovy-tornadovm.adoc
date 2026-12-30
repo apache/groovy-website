@@ -1,7 +1,7 @@
 = Running Groovy on the GPU with TornadoVM
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-10-28T08:00:00+00:00
-:updated: 2026-12-12T08:00:00+00:00
+:updated: 2026-12-30T08:00:00+00:00
 :keywords: groovy, tornadovm, gpu, metal, opencl, cuda, apple silicon, intel arc, kernelcontext, ast transformation, mandelbrot
 :description: TornadoVM compiles Java bytecode to GPU kernels. We use it to run Groovy code on Apple, NVIDIA and Intel GPUs, with help from a small AST transformation.
 
@@ -306,6 +306,11 @@ Both times 0.28% of the pixels differed from the CPU result, and the total itera
 slightly from the Apple GPU's. That fits the explanation above: each GPU compiler makes its own
 floating-point choices, and the chaotic boundary of the set magnifies them.
 
+We also ran the examples on Windows 11 with a GeForce GTX 1070, a consumer card from 2016, using
+TornadoVM's CUDA SDK for Windows. The Mandelbrot kernel took about 16 ms, against 3.5–3.6 s for a
+parallel stream on the machine's 6-core i7-8700. The `@Parallel` version took 23–26 ms, and the
+double-precision one about 179 ms.
+
 === On an Intel GPU
 
 We also tried a Windows 11 laptop with an Intel Core Ultra X7 358H, which has an integrated
@@ -411,7 +416,8 @@ while (i < 4096) {
 This was an experiment rather than a supported configuration, so:
 
 * We used macOS on an M4 Pro, with TornadoVM's Metal and OpenCL backends, two
-  Colab runs of the CUDA backend on a T4, and the OpenCL backend on Windows with an Intel Arc B390,
+  Colab runs of the CUDA backend on a T4, the CUDA backend on Windows with a GTX 1070,
+  and the OpenCL backend on Windows with an Intel Arc B390,
   all with JDK 21. We haven't tried other platforms.
 * Kernels must be `@CompileStatic`, and should be written in the Java-like subset of Groovy that
   TornadoVM supports: primitives, TornadoVM's array types, simple loops and calls.
@@ -444,5 +450,6 @@ The more Java-like `@Parallel` loops work too, with Groovy 6.0.1 or later.
 ****
 *28/Oct/2026*: Initial version. +
 *10/Nov/2026*: Added results for an Intel Arc B390 GPU on Windows, using OpenCL. +
-*12/Dec/2026*: Updated for Groovy 6.0.1 and TornadoVM 8.3.0. With Groovy 6.0.0 and TornadoVM 8.0.0, `@Parallel` loops didn't compile, and the `KernelContext` timings were similar: 11–17 ms on the M4 Pro, about 9 ms on the Arc B390 and 16.8 ms on the T4.
+*12/Dec/2026*: Updated for Groovy 6.0.1 and TornadoVM 8.3.0. With Groovy 6.0.0 and TornadoVM 8.0.0, `@Parallel` loops didn't compile, and the `KernelContext` timings were similar: 11–17 ms on the M4 Pro, about 9 ms on the Arc B390 and 16.8 ms on the T4. +
+*30/Dec/2026*: Added results for an NVIDIA GTX 1070 on Windows, using CUDA.
 ****

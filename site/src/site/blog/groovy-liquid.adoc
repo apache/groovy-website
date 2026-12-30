@@ -1,0 +1,529 @@
+= Liquid Groovy&reg;: pouring coffee, code and 73,000 drops
+Paul King <paulk-asert|PMC_Member>
+:revdate: 2026-12-31T08:00:00+00:00
+:keywords: groovy, fluid simulation, smoothed-particle hydrodynamics, sph, complex numbers, dsl, operator overloading, tornadovm, gpu, metal, jupyter, notebook, ioccc
+:description: Brew coffee in a terminal with a small liquid simulator in Groovy, turn gravity sideways, then pour 73,000 drops on a GPU with TornadoVM.
+
+== Introduction
+
+> [blue]#In this post we make coffee out of text. About 200 lines of Groovy turn letters into liquid, water first and then coffee, and a small language of our own describes the cup, the funnel and the filter paper. We try out different papers, turn gravity sideways, and then pour a word a pixel at a time, with a GPU to do the sums.#
+
+image:img/liquid_card.png["A scene drawn in text, with the word coffee repeated in a funnel above a cup, beside two pictures of the word Groovy in shades of coffee, first landing on a funnel, then twisting down into a cup", width=800]
+
+In 2012, Yusuke Endoh entered a program in the https://www.ioccc.org/[International Obfuscated C Code Contest].
+It reads some text, and the text turns to liquid and runs down your terminal. Give it its own source code, and it pours itself away.
+The judges named it https://www.ioccc.org/2012/endoh1/index.html["Most complex ASCII fluid"],
+and that page has all the files to try it for yourself.
+
+It's a wonderful program, and by the rules of the contest it's very hard to read. That made us wonder about the opposite.
+How clear could a program like that be? One of the files that comes with his entry pours a cup of tea, so we'll have a go at coffee.
+
+The ideas we borrow are Endoh's, from the notes on that page, and we'll point them out as we go. The code is our own, and doesn't use his.
+
+== Three rules for a drop
+
+The trick is to not think about the liquid at all. Think about one drop in a crowd. It can only feel the drops near it, and it follows three rules:
+
+* *Too crowded?* Move away from the others. That's pressure.
+* *Out of step?* Speed up or slow down to match them. That's viscosity, which honey has a lot of.
+* *Otherwise,* fall.
+
+This is https://en.wikipedia.org/wiki/Smoothed-particle_hydrodynamics[smoothed-particle hydrodynamics].
+It was invented in 1977 to study stars, by https://doi.org/10.1093/mnras/181.3.375[Robert Gingold and Joe Monaghan], and separately by
+https://doi.org/10.1086/112164[Leon Lucy]. A star is also a lot of stuff being squeezed and pulled, and it turns out that coffee isn't so different.
+
+== A number for a place
+
+A drop has a place, a speed and a push, and each has two parts: down and across. Endoh used _complex numbers_ for them,
+which C has built in. Groovy doesn't, but a `record` with the right method names is all it takes to have `{plus}`, `-`, `+*+` and `+**+`:
+
+[source,groovy]
+----
+import groovy.transform.CompileStatic
+
+@CompileStatic
+record Complex(double re, double im) {
+    Complex plus(Complex c)    { new Complex(re + c.re, im + c.im) }
+    Complex minus(Complex c)   { new Complex(re - c.re, im - c.im) }
+    Complex multiply(double n) { new Complex(re * n, im * n) }
+    Complex power(double n) {
+        double size = Math.pow(abs(), n), turn = Math.atan2(im, re) * n
+        new Complex(size * Math.cos(turn), size * Math.sin(turn))
+    }
+    double abs() { Math.hypot(re, im) }
+}
+----
+
+The names `re` and `im` are for the _real_ and _imaginary_ parts, and like Endoh we'll use the first for down and the second for across.
+Yes, that's sideways from what you learned at school. It'll be worth it.
+
+== The liquid
+
+Now for the rules. A piece of wall is a drop as well, but one that never moves:
+
+[source,groovy]
+----
+@CompileStatic
+class Drop {
+    Complex at, speed = new Complex(0, 0), push
+    double crowd, viscosity = 8, firmness = 1
+    boolean wall
+    String letter, colour = '34' // a terminal's number for blue
+}
+
+@CompileStatic
+class Liquid {
+    static final double REACH = 2, ROOMY = 2, TICK = 0.04
+    List<Drop> drops = []
+    Set<List<Long>> solid = [] as Set
+    Closure<Complex> gravity = { new Complex(1, 0) }
+    double pressure = 4, time = 0
+
+    void tick() {
+        def pairs = neighbours(), down = gravity(time)
+        for (drop in drops) {
+            drop.crowd = drop.wall ? ROOMY : 1
+            drop.push = down
+        }
+        for (pair in pairs) {
+            def (Drop a, Drop b, double near) = pair
+            a.crowd += near ** 2 * b.firmness
+            b.crowd += near ** 2 * a.firmness
+        }
+        for (pair in pairs) {
+            def (Drop a, Drop b, double near) = pair
+            def apart = a.at - b.at
+            double squeeze = pressure * Math.max(0, a.crowd + b.crowd - 2 * ROOMY)
+            double drag = 0.15 * (a.viscosity + b.viscosity)
+            def away = apart * (squeeze / Math.max(apart.abs(), 1e-6))
+            def push = (away + (b.speed - a.speed) * drag) * near
+            a.push += push * (b.firmness / a.crowd)
+            b.push -= push * (a.firmness / b.crowd)
+        }
+        for (drop in drops) if (!drop.wall) move(drop)
+        time += TICK
+    }
+
+    private void move(Drop drop) {
+        drop.speed += drop.push * TICK
+        def next = drop.at + drop.speed * TICK
+        if (blocked(drop.at, next)) drop.speed *= -0.3 // a bounce
+        else drop.at = next
+    }
+
+    /** In a solid wall, or slipping between two corners of one. */
+    private boolean blocked(Complex from, Complex to) {
+        long row = Math.round(to.re), column = Math.round(to.im)
+        long oldRow = Math.round(from.re), oldColumn = Math.round(from.im)
+        [row, column] in solid || [row, oldColumn] in solid && [oldRow, column] in solid
+    }
+
+    /** Pairs of drops within reach of each other, and how near, from 0 to 1. */
+    private List<Tuple3<Drop, Drop, Double>> neighbours() {
+        List<Tuple3<Drop, Drop, Double>> found = []
+        Map<List<Integer>, List<Drop>> squares = [:]
+        for (drop in drops) {
+            int row = Math.floor(drop.at.re / REACH) as int
+            int column = Math.floor(drop.at.im / REACH) as int
+            for (r in row - 1..row + 1) for (c in column - 1..column + 1) {
+                for (other in squares.getOrDefault([r, c], [])) {
+                    double far = (drop.at - other.at).abs()
+                    if (far >= REACH || drop.wall && other.wall) continue
+                    found << Tuple.tuple(drop, other, 1 - far / REACH)
+                }
+            }
+            squares.computeIfAbsent([row, column]) { [] } << drop
+        }
+        found
+    }
+}
+----
+
+In `tick`, the first loop over the pairs asks how crowded each drop is, and nearer neighbors count for more. The second applies the first two rules.
+The third rule is `drop.push = down`. With operators for our numbers, `drop.speed += drop.push * TICK` says what it means, for both directions at once.
+
+Asking every drop about every other drop would take too long, so `neighbours` sorts them into squares and only looks in the ones next door.
+A `Map` with lists for its keys does that nicely: `[row, column]` is a square's name.
+
+`@CompileStatic` compiles all of this like Java, and finds mistakes with types early.
+Even so, `def (Drop a, Drop b, double near) = pair` takes a tuple apart in one go.
+
+== A language for the kitchen
+
+We'd like to _draw_ what to pour. So the last class gives us a few words to describe a scene with:
+
+[source,groovy]
+----
+class Pour {
+    // all the ways to fill in four quarters
+    static final String BLOCKS = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█'
+    static final String ASCII = ' `\'",|//.\\|\\_\\/#'
+    private String solid = '#', ink = BLOCKS, scene
+    private Map<String, Map> kinds = [:]
+    private int rows, columns
+    final Liquid liquid = new Liquid()
+
+    void walls(String symbols) { solid = symbols }
+    void leaky(Map how = [:], String symbols) { liquid(how + [wall: true], symbols) }
+    void liquid(Map how, String letters) { letters.each { kinds[it] = how } }
+    void ink(String quarters) { ink = quarters }
+    void pressure(double amount) { liquid.pressure = amount }
+    void gravity(Closure<Complex> changes) { liquid.gravity = changes }
+    void scene(String text) { scene = text }
+
+    static Pour pour(@DelegatesTo(Pour) Closure description) {
+        def pour = new Pour()
+        pour.with description
+        pour.fill()
+        pour
+    }
+
+    private void fill() {
+        def lines = scene.readLines()
+        (rows, columns) = [lines.size(), lines*.size().max()]
+        lines.eachWithIndex { line, row ->
+            line.eachWithIndex { letter, column ->
+                if (letter == ' ') return
+                boolean wall = solid.contains(letter)
+                def kind = wall ? [wall: true, firmness: 3] : kinds[letter] ?: [:]
+                for (half in [2 * row, 2 * row + 1]) {
+                    def at = new Complex(half, column)
+                    liquid.drops << new Drop([letter: letter, at: at] + kind)
+                    if (wall) liquid.solid << [half as long, column as long]
+                }
+            }
+        }
+    }
+
+    Pour run(Number seconds) {
+        def until = liquid.time + seconds
+        while (liquid.time < until) liquid.tick()
+        this
+    }
+
+    String text(boolean colours = false) {
+        def wet = new Drop[2 * rows][2 * columns]
+        def depth = new double[2 * rows][2 * columns]
+        for (drop in liquid.drops) if (!drop.wall) {
+            if (ink == ASCII) { // just the quarters around the nearest corner of a letter
+                int down = 2 * Math.round(drop.at.re / 2 + 0.25)
+                int across = 2 * Math.floor(drop.at.im) + 2
+                for (row in down - 1..down) for (column in across - 1..across)
+                    if (row in 0..<2 * rows && column in 0..<2 * columns) wet[row][column] = drop
+                continue
+            }
+            int top = Math.round(drop.at.re), left = Math.round(2 * drop.at.im)
+            for (row in top - 1..top + 1) for (column in left - 2..left + 3) {
+                if (row !in 0..<2 * rows || column !in 0..<2 * columns) continue
+                double far = (drop.at - new Complex(row, column / 2 - 0.25)).abs()
+                if (far < 1.5) depth[row][column] += (1 - far / 1.5) ** 2
+                if (depth[row][column] > 0.25) wet[row][column] = drop
+            }
+        }
+        def page = (0..<rows).collect { row ->
+            (0..<columns).collect { column ->
+                def left = 2 * column
+                def quarters = [2 * row, 2 * row + 1].collectMany { wet[it][left..left + 1] }
+                def drop = quarters.find()
+                def block = ink[(0..3).sum { quarters[it] ? 1 << it : 0 }]
+                colours && drop ? "\033[${drop.colour}m$block\033[0m" : block
+            }
+        }
+        for (drop in liquid.drops) if (drop.wall) {
+            page[(drop.at.re / 2) as int][drop.at.im as int] = drop.letter
+        }
+        page*.join().join('\n')
+    }
+}
+----
+
+There are seven words: `walls`, `leaky`, `liquid`, `ink`, `pressure`, `gravity` and `scene`. Each is an ordinary method. `pour.with description` is what lets
+a closure use them without saying whose they are, and `@DelegatesTo` tells your IDE and the type checker the same thing.
+
+For each letter we make two drops, one above the other, since letters are about twice as tall as they are wide.
+To draw them, `text` goes the other way. It cuts each letter's space into quarters and sees which are wet. That can turn out 16 ways, so `ink` is a string of 16 characters, one for each.
+Unicode has a set of blocks that fit exactly, and with those we blend nearby drops together, for a smooth liquid.
+Endoh's program makes do with what's on a keyboard, and `ASCII` is our go at that. Like his, it doesn't blend. Each drop marks the nearest place where four letters meet, so you can see every one, and what's going on under the surface.
+
+== First, water
+
+Before we risk any coffee, let's check the plumbing. Here's a funnel full of water, with a tank under it, drawn with a keyboard's characters as the original does:
+
+[source,groovy]
+----
+water = Pour.pour {
+    walls '╲╱│└─┘'
+    liquid 'water', viscosity: 1
+    ink ASCII
+    scene """\
+╲ waterwaterwaterwaterwa ╱
+ ╲ waterwaterwaterwater ╱
+  ╲ waterwaterwaterwat ╱
+   ╲ waterwaterwaterw ╱
+    ╲ waterwaterwate ╱
+     ╲ waterwaterwa ╱
+      ╲            ╱
+       ╲          ╱
+        ╲        ╱
+         │      │
+
+    │                              │
+    │                              │
+    │                              │
+    │                              │
+    │                              │
+    │                              │
+    └──────────────────────────────┘"""
+}
+----
+
+Anything that isn't a space or a wall is liquid. We spelled it `water`, but the simulator doesn't mind. The line with `liquid` is for what's special about some letters.
+Here it's `viscosity`, how much drops keep in step with their neighbors. It's usually 8, like Endoh's, and 1 makes the water thinner, so that it sloshes about for longer.
+
+Then keep drawing it, until you've seen enough and press Ctrl+C:
+
+[source,groovy]
+----
+print '\033[2J' // clears the screen
+while (true) {
+    println '\033[H' + water.text()
+    water.run(0.2)
+    sleep 30
+}
+----
+
+Put the pieces so far in one file, `funnel.groovy`, and that's a whole program. There's nothing to install but Groovy, version 4 or later. Or get it from https://github.com/paulk-asert/groovy-liquid[the companion repo], where each class has its own file.
+Here's `groovy funnel.groovy`:
+
+image:img/liquid_water.gif["In a terminal, water drawn with slashes, dots and hash signs runs out of a funnel into one side of a tank, climbs the far wall, and sloshes back and forth until it settles", width=480]
+
+It's surprising how much a few slashes can look like a splash. And nothing in the code knows about splashes, or levels. We told each drop how to treat its neighbors, and the rest is what happens when a couple of hundred of them do that.
+
+That leaves two more dials to turn, one for each of the other rules. We'll come to `gravity`. For `pressure`, 4 is usual, and is Endoh's number too. Add `pressure 1` to the scene, and the water squashes down lower in the tank.
+With `pressure 16` it stands taller. With 32, drops shove each other so far in one tick that they land in another crowd, which shoves back harder. It gets faster and faster until it all blows up, so we'd leave the lid on that one.
+
+== Then, coffee
+
+The plumbing works, so we can add some filter paper, and swap the tank for a cup. We'll go back to the blocks, and have some color:
+
+[source,groovy]
+----
+coffee = Pour.pour {
+    walls '╲╱│└─┘┐'
+    leaky ':'
+    liquid 'coffee', colour: '38;5;130'
+    scene """\
+╲ coffeecoffeecoffeecoff ╱
+ ╲ coffeecoffeecoffeeco ╱
+  ╲ coffeecoffeecoffee ╱
+   ╲ coffeecoffeecoff ╱
+    ╲ coffeecoffeeco ╱
+     ╲ coffeecoffee ╱
+      ╲::::::::::::╱
+
+
+    │                │
+    │                │──┐
+    │                │  │
+    │                │  │
+    │                │──┘
+    └────────────────┘"""
+}
+----
+
+The new word is `leaky`, for the paper. This time `liquid` gives the letters a color, and `38;5;130` is a terminal's idea of brown. The viscosity is back to 8.
+The loop is the same, but asks for the colors:
+
+[source,groovy]
+----
+print '\033[2J' // clears the screen
+while (true) {
+    println '\033[H' + coffee.text(true)
+    coffee.run(0.2)
+    sleep 30
+}
+----
+
+With the same three pieces of code before them, those make `brew.groovy`. It takes its time, as good coffee does:
+
+image:img/liquid_coffee.gif["In a terminal, brown coffee drips from a funnel through a row of colons and fills a cup drawn in text", width=480]
+
+We didn't write any code for drips, either.
+
+== How fine is your filter?
+
+Look at the paper: `leaky ':'`. The `walls` stop anything that touches them. Leaky ones don't. They're only drops that stay put, and push others away as any drop would,
+so with enough coffee on top, some of it squeezes past.
+
+How hard they push is their `firmness`, and `leaky` lets us set it. That's a bit like buying finer paper, so let's go shopping.
+Change that line to `leaky ':', firmness: 0.5`, and so on, and see how much of the coffee has reached the cup:
+
+[cols="<3,>2,>2,>2,>2",options="header",width=80%]
+|===
+|paper |firmness |after 60 s |after 120 s |after 240 s
+|coarse |0.5 |93% |100% |100%
+|as it comes |1 |63% |79% |81%
+|fine |1.5 |23% |27% |31%
+|finest |2 |1% |1% |1%
+|===
+
+With coarse paper, nearly all of it is through in a minute. The next one is slow, and never quite finishes. As the funnel empties there's less weight on top, until there isn't enough to push the last
+of it through. The third stalls with most of the coffee still upstairs, and the finest may as well be a lid.
+
+That's a lot to get from one number. Real filter paper is more complicated, but anyone who has bought the wrong grind will know the feeling.
+
+== Gravity is a number
+
+Now for why down is the real part. If gravity is 1, everything falls down the page. So what if gravity is _i_, the square root of minus one?
+
+[source,groovy]
+----
+i = new Complex(0, 1)
+assert (i ** 2 - new Complex(-1, 0)).abs() < 1e-9 // the famous one
+----
+
+Then everything falls sideways. Multiplying by _i_ _is_ a quarter turn, which is something many of us were told once, and few of us have seen poured.
+This one is Endoh's too. His notes suggest compiling the program with gravity set to `I`, and nothing else has to change.
+
+Groovy has `+**+`, so we needn't stop at quarters. `+i ** 0.5+` is an eighth of a turn, and `+i ** t+` keeps turning for as long as `t` keeps growing:
+
+[source,groovy]
+----
+gravity { t -> i ** (t / 20) }
+----
+
+That one line puts a scene in a tumble dryer. Here are a few lines of a simulator's own code going around in one:
+
+image:img/liquid_dryer.gif["Lines of code in a box fall to the floor as a blue liquid with letters in it, then slide up a wall, across the ceiling and down the other side", width=512]
+
+The box isn't turning. Only gravity is. The film is from https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/pour.ipynb[the pour notebook],
+which has a longer version of our program. Its letters float about in the liquid, and it has honey, oil that rises through water, and a tank that you can tip with a slider.
+
+== From letters to pixels
+
+A few hundred drops make a good cup of text. What if every _pixel_ of a picture was a drop?
+
+Let's take the word "Groovy" and two ledges for it to land on, 73,079 drops in all. Our program can do it, but each tick takes 210 milliseconds.
+A second of film might need a thousand of them, so that's three and a half minutes of waiting for each second.
+
+It was written to be read, and that has a price. Every `+` makes a new object, and so does every pair and every square's name. So let's keep the rules, and change nearly everything else:
+
+[cols="<2,<4,<4",options="header"]
+|===
+| |to be read |to be quick
+|a drop |an object, with a `Complex` for each part |4 numbers in one long row of them
+|the squares |a `Map` with lists for keys |drops sorted by square, so that neighbors are side by side
+|the work |a list of pairs, one after another |each drop on its own, so they can all go at once
+|===
+
+The last row is the one that matters for a GPU. If each drop can work out its own next move, then it doesn't matter who goes first, and thousands can go together.
+https://www.tornadovm.org[TornadoVM] takes ordinary JVM methods and turns them into programs that do that. Here's how crowded it is again, for one drop:
+
+[source,java]
+----
+static void crowd(int me, FloatArray drops, FloatArray firm, FloatArray crowd, IntArray first, int wide) {
+    float x = drops.get(4 * me + X), y = drops.get(4 * me + Y), sum = 0;
+    int square = square(x, y, wide);
+    for (int row = square - wide; row <= square + wide; row += wide) {
+        int last = first.get(row + 2);
+        for (int other = first.get(row - 1); other < last; other++) {
+            float dx = x - drops.get(4 * other + X), dy = y - drops.get(4 * other + Y);
+            float near = TornadoMath.max(0f, 1 - TornadoMath.sqrt(dx * dx + dy * dy) / 2);
+            sum += near * near * firm.get(other);
+        }
+    }
+    crowd.set(me, sum);
+}
+----
+
+It's the same question, with the convenience taken out. `first` says where each square's drops begin, so
+the neighbors are in three short runs, one for each row of squares.
+
+This part is in Java. Groovy does its `float` sums as `double`, to be more exact, and Apple's GPUs don't have `double`. There are ways around that, which we looked at in
+link:groovy-tornadovm.html[an earlier post], but there's a simpler one here. Groovy can compile Java for us, so the class can sit in a string in the middle of a script:
+
+[source,groovy]
+----
+@Grab('io.github.beehive-lab:tornado-runtime:8.3.1-jdk22plus')
+@Grab('io.github.beehive-lab:tornado-drivers-metal:8.3.1-jdk22plus') // for a Mac
+import org.apache.groovy.util.JavaShell
+import uk.ac.manchester.tornado.api.TaskGraph
+
+source = '''
+// ... public class Flood, from the notebook
+'''
+tornado = new File(TaskGraph.protectionDomain.codeSource.location.toURI())
+folder = File.createTempDir() // TornadoVM looks for the class as a file
+new JavaShell(this.class.classLoader)
+    .compileAllTo('Flood', ['-cp', tornado.path], source, folder.toPath())
+Flood = new URLClassLoader([folder.toURI().toURL()] as URL[], this.class.classLoader)
+    .loadClass('Flood')
+----
+
+All of `Flood`, which is about 170 lines, is in https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/flood.ipynb[the flood notebook],
+along with more about the maths. For this post we ran it as a plain script, set up as above, with Groovy 6.0.2 and TornadoVM 8.3.1. It needs JDK 22 or later, and we used JDK 25.
+
+== Was it worth it?
+
+The quick version doesn't have to use the GPU. Its methods are plain Java, so they'll run on one CPU core, or be shared out over all of them too.
+Here are all four, with the same 73,079 drops, on an M4 Pro with 12 cores:
+
+[cols="<4,>2,>3",options="header",width=80%]
+|===
+|version |one tick |faster than the first
+|to be read, in Groovy |210 ms |
+|to be quick, on one core |8.9 ms |about 24 times
+|to be quick, on all the cores |2.8 ms |about 75 times
+|to be quick, on the GPU |0.9 ms |about 230 times
+|===
+
+Each run had a fresh JVM. The last two rows are the middle of five runs, and the others are the middle of three or four.
+The row for all the cores hides something odd. One of its runs took 1.6 milliseconds, and the rest took nearly 3. Whichever speed a run started with, it kept.
+Our guess is that the JVM's compiler doesn't make the same choices each time, but we haven't proved it.
+
+We went looking for a GPU story, and found one about arranging data as well. The first 24 times came with no extra hardware at all. The GPU then gave us another 10, and sharing the work over the cores gave 3, or 5 on a good day.
+Both were possible because each drop's work no longer depends on its neighbors' turns. Part of each tick is still the CPU's job even with a GPU, as it sorts the drops and hands them over.
+But most of the CPU is left free, to draw the pictures for instance.
+
+This isn't a race between Groovy and Java, either. They're two different programs, and the first was never trying to be quick. It didn't need to be. For our cup of coffee, a tick takes
+about a millisecond, and a GPU would add nothing but a longer explanation.
+
+== Last, a latte
+
+With speed to spare, we can go back to the kitchen. This time Java 2D draws the scene, with one picture for the liquid, in any colors we like, and another
+for the walls. We'll pour "Groovy", from dark roast to cream:
+
+image:img/liquid_latte.gif["The word Groovy, shaded from dark brown to cream, falls onto a funnel, breaks up, pours through in a twisting stream and ends as swirls of brown and cream in a cup", width=400]
+
+That's 138,650 drops, counting the walls, and nobody stirred it. The swirls are only where each drop ended up.
+
+== Conclusion
+
+We set out to write a clear version of a puzzling program, and ended up with two versions of our own:
+
+* *The first is for people.* Operators on a record, lists as keys, and a handful of methods that read like a language. You can see the three rules in it, and draw it a cup to fill.
+* *The second is for the machine.* The rules are the same, but everything around them is arranged for speed.
+
+It's handy to have both. The first tells you what the second is supposed to be doing.
+
+This is a toy, of course. Real water hardly squeezes at all, and ours does, so please don't design a boat with it. But do draw something and pour it. A teapot is only text.
+
+== Credits
+
+* https://www.ioccc.org/2012/endoh1/index.html[ASCII fluid dynamics] is by Yusuke Endoh, from the International Obfuscated C Code Contest of 2012. The idea for all of this is his, as are
+  pouring a program's own source, drawing liquid with a keyboard's characters, complex numbers with down as the real part, sideways gravity, and our values for gravity, pressure and viscosity.
+  In turn, his notes thank his wife, @hirekoke, for teaching him the method.
+* Smoothed-particle hydrodynamics is from https://doi.org/10.1093/mnras/181.3.375[Gingold and Monaghan] and https://doi.org/10.1086/112164[Lucy], both in 1977.
+* https://github.com/beehive-lab/TornadoVM[TornadoVM] is from the Beehive Lab at the University of Manchester.
+
+== Further information
+
+* https://github.com/paulk-asert/groovy-liquid[groovy-liquid], the companion repo, has all the code from this post as plain scripts, and the filter paper test, the timings and the latte
+* The https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/pour.ipynb[pour] and
+  https://github.com/paulk-asert/groovy-jupyter/blob/main/notebooks/flood.ipynb[flood] notebooks. You can try the first
+  https://mybinder.org/v2/gh/paulk-asert/groovy-jupyter/main?labpath=notebooks%2Fpour.ipynb[on Binder]
+* https://www.youtube.com/watch?v=rvbGZOPZYu8[The Maths Behind the ASCII Fluid], by https://www.youtube.com/@a3kino[a3kino], is a fun video to watch on this topic
+* https://groovy-lang.org/dsls.html[Domain-Specific Languages] in the Groovy documentation
+* link:groovy-tornadovm.html[Running Groovy on the GPU with TornadoVM]
+* link:groovy-butterflies.html[Butterflies from noise: a diffusion model in Groovy]
+* link:groovy-jupyter.html[Groovy Notebooks with groovy-jupyter]
