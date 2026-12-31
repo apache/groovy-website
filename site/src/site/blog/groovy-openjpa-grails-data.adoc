@@ -1,6 +1,7 @@
 = Groovy&reg; Persistence Two Ways: OpenJPA and Grails&reg; Data
 Paul King <paulk-asert|PMC_Member>
 :revdate: 2026-11-23T08:00:00+00:00
+:updated: 2026-12-31T08:00:00+00:00
 :keywords: groovy, openjpa, grails data, gorm, jpa, jakarta persistence, hibernate, where queries, data services
 :description: One set of Groovy entity classes, two persistence stacks: standard JPA with Apache OpenJPA, and finders and data services with Grails Data, no Grails app.
 
@@ -51,21 +52,8 @@ and finally look at mixing the two.
 The tested code, along with notes on smaller details, is in the
 https://github.com/paulk-asert/groovy-openjpa[groovy-openjpa] companion repo.
 
-For the examples we use Groovy 6.0.0 and H2.
-We picked a Grails Data 9 snapshot, for alignment with Groovy 6,
-and an OpenJPA 4.3.0 snapshot, to incorporate a few recent bug fixes.
-Both come from the Apache snapshots repository:
-
-[source,groovy]
-----
-repositories {
-    mavenCentral()
-    maven {
-        url = 'https://repository.apache.org/content/groups/snapshots'
-        mavenContent { snapshotsOnly() }
-    }
-}
-----
+For the examples we use Groovy 6.0.2, OpenJPA 4.3.0, Grails Data 9.0.0-M1 and H2.
+Grails Data 9 is the version built on Groovy 6. All of them are available from Maven Central.
 
 == Standard JPA with OpenJPA
 
@@ -114,7 +102,7 @@ from both dynamic and `@CompileStatic` Groovy code.
 
 === Jakarta Persistence 3.2 in Groovy
 
-OpenJPA 4.2 and later implement Jakarta Persistence 3.2, whose new transaction methods
+OpenJPA 4.3 implements Jakarta Persistence 3.2, whose new transaction methods
 take functional interfaces, so Groovy closures fit nicely:
 
 [source,groovy]
@@ -178,8 +166,7 @@ a complete persistent application fits in a script:
 
 [source,groovy]
 ----
-@GrabResolver(name = 'apache-snapshots', root = 'https://repository.apache.org/content/groups/snapshots')
-@Grab('org.apache.openjpa:openjpa:4.3.0-SNAPSHOT')
+@Grab('org.apache.openjpa:openjpa:4.3.0')
 @Grab('com.h2database:h2:2.5.252')
 import jakarta.persistence.*
 
@@ -412,3 +399,9 @@ Starting from one set of entity classes, you can use whichever suits the job.
 * https://github.com/paulk-asert/groovy-openjpa[groovy-openjpa] companion repo, including
   https://github.com/paulk-asert/groovy-openjpa/blob/main/NOTES.md[notes] on versions and gotchas
 * https://grails.apache.org/guides/gorm-without-grails/4/guide/index.html[Build a Spring Boot application with GORM], an earlier guide to using GORM outside Grails
+
+.Update history
+****
+*23/Nov/2026*: Initial version, using snapshots of OpenJPA 4.3.0 and Grails Data 9. +
+*31/Dec/2026*: Updated for the OpenJPA 4.3.0 and Grails Data 9.0.0-M1 releases, and Groovy 6.0.2. OpenJPA 4.3.0 includes fixes for three issues we found while writing this post, affecting `callInTransaction` (https://issues.apache.org/jira/browse/OPENJPA-3090[OPENJPA-3090]) and set operations (https://issues.apache.org/jira/browse/OPENJPA-3091[OPENJPA-3091], https://issues.apache.org/jira/browse/OPENJPA-3092[OPENJPA-3092]), so use it rather than 4.2.0 for these examples.
+****
